@@ -27,6 +27,7 @@
 
 import { signal, computed, effect, type Signal } from "./core";
 import { createRenderContext, setRenderContext, getRenderContext } from "./jsx";
+import type { Renderable } from "../jsx";
 
 // ── render-time helpers (inserted by the compiler) ──────────────────────
 
@@ -89,7 +90,7 @@ export interface ResumableRenderResult {
 // ── server render (runs the component ONCE, on the server, to serialize) ──
 
 export function renderResumableToString(
-  Component: (props: any) => string,
+  Component: (props: any) => Renderable,
   props: any = {},
 ): ResumableRenderResult {
   // Run in "client" mode so the JSX adapter records bindings (marker→reactive);

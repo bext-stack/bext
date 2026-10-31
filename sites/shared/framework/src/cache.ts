@@ -40,7 +40,7 @@
  *    refreshes).
  */
 
-import { Raw } from "./jsx";
+import { safe, type SafeHtml } from "./jsx";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -118,12 +118,12 @@ export interface ISRProps {
 }
 
 /** ISR fragment-cache boundary. See module doc. */
-export async function ISR(props: ISRProps): Promise<unknown> {
+export function ISR(props: ISRProps): SafeHtml | Promise<SafeHtml> {
   const cacheKey = String(props.cacheKey ?? "");
   if (!cacheKey) {
     // Empty key → no caching. Render and return.
-    const html = await Promise.resolve(callChild(props.children));
-    return Raw({ html });
+    const html = callChild(props.children);
+    return typeof html === "string" ? safe(html) : Promise.resolve(html).then(safe);
   }
   const ttl = numberOr(props.ttl, 60);
   const swr = numberOr(props.swr, 0);
@@ -136,23 +136,28 @@ export async function ISR(props: ISRProps): Promise<unknown> {
     try {
       const cached = lookup(cacheKey, routePath, ttl, swr);
       if (typeof cached === "string") {
-        return Raw({ html: cached });
+        return safe(cached);
       }
     } catch {
       // Bridge errors fall through to live render.
     }
   }
 
-  const html = await Promise.resolve(callChild(props.children));
-  const store = globalThis.__bextIsrFragmentStore;
-  if (typeof store === "function") {
-    try {
-      store(cacheKey, routePath, html, ttl, swr);
-    } catch {
-      // Best-effort store; render still proceeds.
+  function rendered(html: string): SafeHtml {
+    const store = globalThis.__bextIsrFragmentStore;
+    if (typeof store === "function") {
+      try {
+        store(cacheKey, routePath, html, ttl, swr);
+      } catch {
+        // Best-effort store; render still proceeds.
+      }
     }
+    return safe(html);
   }
-  return Raw({ html });
+  // Preserve PRISM's synchronous string renderer for synchronous fragments and
+  // cache hits. An unnecessary Promise makes every ancestor use async rendering.
+  const html = callChild(props.children);
+  return typeof html === "string" ? rendered(html) : Promise.resolve(html).then(rendered);
 }
 
 function callChild(child: ISRProps["children"]): string | Promise<string> {

@@ -77,7 +77,12 @@ export type RouteResult =
       body_encoding?: "base64";
     };
 
-export type Layout = (props: { children?: any }) => Renderable;
+export type Layout = (props: {
+  children?: any;
+  route?: { pathname: string; host?: string };
+  request?: Request;
+  status?: number;
+}) => Renderable;
 
 /** Arguments handed to every `generateMetadata` (layouts and page). `route`
  *  and `status` are a PRISM extension over Next.js: a layout decides robots
@@ -87,7 +92,7 @@ export type Layout = (props: { children?: any }) => Renderable;
 export type MetadataArgs = {
   params: Record<string, string>;
   searchParams: Record<string, string | string[]>;
-  route: { pathname: string };
+  route: { pathname: string; host?: string };
   status: number;
 };
 
@@ -488,6 +493,19 @@ async function resolveRouteMetadata(
   return mergeMetadataLevels(await Promise.all(jobs));
 }
 
+/** Path and host of the request url. The host is read from the url, not from
+ *  the headers, so reading it never marks the render as header dependent (the
+ *  url is already part of every render cache key). Additive: layouts and
+ *  generateMetadata that ignore `route.host` are unaffected. */
+function routeOfEnvelope(envelope: any): { pathname: string; host: string } {
+  try {
+    const u = new URL(envelope?.request?.url ?? "");
+    return { pathname: u.pathname || "/", host: u.host || "" };
+  } catch {
+    return { pathname: "/", host: "" };
+  }
+}
+
 /** Metadata HTML for the not-found / error renders: the layouts' merged
  *  metadata only (the page never rendered), resolved with that status. "" when
  *  the wrapper passed no layout metadata — the old behaviour. */
@@ -497,7 +515,7 @@ async function layoutOnlyMetaHtml(args: RunRouteArgs, pathname: string, status: 
   const meta = await resolveRouteMetadata(args.layoutMetadata, null, {
     params: envelope?.params ?? {},
     searchParams: envelope?.searchParams ?? {},
-    route: { pathname },
+    route: { pathname, host: routeOfEnvelope(envelope).host },
     status,
   });
   return meta ? renderMetadataHtml(meta) : "";
@@ -562,6 +580,50 @@ function parseAttrs(s: string): Map<string, string> {
  *  `link:alternate:<hreflang>`) and, for a meta, its `content`. */
 type HeadTag = { start: number; end: number; keys: string[]; content?: string };
 
+// Set by the host's polyfill prelude from an operator flag (default off).
+// Avoid __env/process.env here: those reads mark otherwise-pure renders as
+// impure and would disable the existing auto render-result cache.
+function tokenScanEnabled(): boolean {
+  return (globalThis as any).__bextPrismTokenScan === true;
+}
+
+function markupSource(html: string): string {
+  return tokenScanEnabled() ? html : html.toLowerCase();
+}
+
+// Skip directly to closing-tag candidates using the engine's string search.
+// Compare only the short ASCII name; CSS/scripts/text never need case folding.
+function findClosingTag(html: string, name: string, from: number, to: number, last = false, exact = false): number {
+  let at = last ? html.lastIndexOf("</", to - 2) : html.indexOf("</", from);
+  while (at >= from && at >= 0 && at < to) {
+    let n = 0;
+    while (n < name.length && (html.charCodeAt(at + 2 + n) | 32) === name.charCodeAt(n)) n++;
+    if (n === name.length) {
+      const b = html.charCodeAt(at + 2 + n);
+      if (b === 62 || (!exact && (b === 32 || b === 9 || b === 10 || b === 13 || b === 12 || b === 47))) return at;
+    }
+    if (last && at === 0) break;
+    at = last ? html.lastIndexOf("</", at - 1) : html.indexOf("</", at + 2);
+  }
+  return -1;
+}
+
+function closingTagAt(html: string, tag: "body" | "html", last = false): number {
+  if (!tokenScanEnabled()) {
+    const lower = html.toLowerCase();
+    return last ? lower.lastIndexOf("</" + tag + ">") : lower.indexOf("</" + tag + ">");
+  }
+  if (last) return findClosingTag(html, tag, 0, html.length, true, true);
+  const re = tag === "body" ? /<\/body>/gi : /<\/html>/gi;
+  let at = -1;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html)) !== null) {
+    at = match.index;
+    if (!last) break;
+  }
+  return at;
+}
+
 /** Elements whose content is raw text — tag-like text inside them is not
  *  markup (and a `<meta>` inside `<noscript>`/`<template>` is not the page's). */
 const HEAD_OPAQUE = new Set(["script", "style", "template", "noscript", "textarea"]);
@@ -574,14 +636,15 @@ const HEAD_OPAQUE = new Set(["script", "style", "template", "noscript", "textare
  *  their raw-text content is never read as markup. */
 type MarkupToken = { lt: number; name: string; close: boolean; nameEnd: number; gt: number; end: number };
 
-/** Walk the markup of `[from, to)` of `lower` (a lowercased html string) in
- *  document order, calling `visit` for each token (see MarkupToken); a visit
+/** Walk `[from, to)` of `lower` (original HTML in token-scan mode, otherwise
+ *  lowercased) in document order, calling `visit` for each token; a visit
  *  returning true stops the walk. Comments (an abruptly closed `<!-->` /
  *  `<!--->` included), doctype, and raw-text element content are skipped the
  *  way an HTML tokenizer skips them. Returns "stopped", "done" (reached
  *  `to`), or "partial" when a comment, tag or raw-text element is still open
  *  at `to` — i.e. the rest of the input is inside it. */
 function walkMarkup(lower: string, from: number, to: number, visit: (t: MarkupToken) => boolean | void): "stopped" | "done" | "partial" {
+  const direct = tokenScanEnabled();
   let i = from;
   while (i < to) {
     const lt = lower.indexOf("<", i);
@@ -611,8 +674,9 @@ function walkMarkup(lower: string, from: number, to: number, visit: (t: MarkupTo
     let n = ns;
     while (n < to) {
       const c = lower.charCodeAt(n);
-      // [a-z][a-z0-9-:]*
-      if ((c >= 97 && c <= 122) || (n > ns && ((c >= 48 && c <= 57) || c === 45 || c === 58))) n++;
+      const ascii = direct ? c | 32 : c;
+      // ASCII [a-z][a-z0-9-:]*
+      if ((ascii >= 97 && ascii <= 122) || (n > ns && ((c >= 48 && c <= 57) || c === 45 || c === 58))) n++;
       else break;
     }
     if (n === ns) {
@@ -621,23 +685,32 @@ function walkMarkup(lower: string, from: number, to: number, visit: (t: MarkupTo
       continue;
     }
     if (n >= to) return "partial";
-    const name = lower.slice(ns, n);
+    const name = direct ? lower.slice(ns, n).toLowerCase() : lower.slice(ns, n);
     const gt = findTagEnd(lower, n, to);
     if (gt < 0) return "partial";
     let end = gt + 1;
     if (!close && (name === "title" || HEAD_OPAQUE.has(name))) {
-      let at = gt + 1;
       end = -1;
-      for (;;) {
-        const c = lower.indexOf("</" + name, at);
-        if (c < 0 || c >= to) break;
-        const b = lower.charCodeAt(c + 2 + name.length);
-        if (b === 62 || b === 32 || b === 9 || b === 10 || b === 13 || b === 12 || b === 47) {
-          const ce = lower.indexOf(">", c);
+      if (direct) {
+        const at = findClosingTag(lower, name, gt + 1, to);
+        if (at >= 0) {
+          const ce = lower.indexOf(">", at);
           if (ce >= 0 && ce < to) end = ce + 1;
-          break;
         }
-        at = c + 2;
+      } else {
+        // Preserve the tuned legacy search when the feature is disabled.
+        let at = gt + 1;
+        for (;;) {
+          const c = lower.indexOf("</" + name, at);
+          if (c < 0 || c >= to) break;
+          const b = lower.charCodeAt(c + 2 + name.length);
+          if (b === 62 || b === 32 || b === 9 || b === 10 || b === 13 || b === 12 || b === 47) {
+            const ce = lower.indexOf(">", c);
+            if (ce >= 0 && ce < to) end = ce + 1;
+            break;
+          }
+          at = c + 2;
+        }
       }
       if (end < 0) return "partial";
     }
@@ -691,8 +764,7 @@ function leadingHeadOpen(lower: string): number {
 }
 
 /** Offset of the first author CSS element — an inline `<style>` or a
- *  stylesheet `<link>` — within `[from, end)` of `lower` (a pre-lowercased
- *  copy of the html), or -1 if none. A `<link>` counts only when it carries
+ *  stylesheet `<link>` — within `[from, end)` of `lower` (the markup scan input), or -1 if none. A `<link>` counts only when it carries
  *  `rel` stylesheet; icon/canonical/preload-font links don't, so metadata may
  *  safely follow them. One inside a comment (an IE conditional comment),
  *  `<noscript>`, `<script>` or `<template>` is not the document's CSS. */
@@ -705,7 +777,7 @@ function firstAuthorCssPos(lower: string, from: number, end: number): number {
       return true;
     }
     if (t.name === "link") {
-      const rel = (parseAttrs(lower.slice(t.nameEnd, t.gt)).get("rel") ?? "").split(/\s+/);
+      const rel = (parseAttrs(lower.slice(t.nameEnd, t.gt)).get("rel") ?? "").toLowerCase().split(/\s+/);
       if (rel.indexOf("stylesheet") >= 0) {
         best = t.lt;
         return true;
@@ -716,8 +788,8 @@ function firstAuthorCssPos(lower: string, from: number, end: number): number {
 }
 
 /** Scan `[from, to)` of `html` for metadata-managed tags. Comments and the
- *  content of script/style/template/noscript are skipped. `lower` is a
- *  pre-lowercased copy of `html`. */
+ *  content of script/style/template/noscript are skipped. `lower` is the
+ *  markup scan input (original HTML in token-scan mode). */
 function scanManagedTags(html: string, lower: string, from: number, to: number): HeadTag[] {
   const out: HeadTag[] = [];
   walkMarkup(lower, from, to, (t) => {
@@ -896,14 +968,14 @@ function carryImageDetails(
  *  Empty fragments return `html` untouched (byte-identical). */
 export function injectMetadata(html: string, metaHtml: string, autoHtml = ""): string {
   if (!metaHtml && !autoHtml) return html;
-  const lower = html.toLowerCase();
+  const lower = markupSource(html);
   const span = headSpan(lower);
   if (!span) {
     const b = headBoundary(lower, 0, lower.length);
     if (b.kind === "close") return html.slice(0, b.at) + autoHtml + metaHtml + html.slice(b.at);
     return html;
   }
-  const metaTags = scanManagedTags(metaHtml, metaHtml.toLowerCase(), 0, metaHtml.length);
+  const metaTags = scanManagedTags(metaHtml, markupSource(metaHtml), 0, metaHtml.length);
   const owned = new Set<string>();
   for (let i = 0; i < metaTags.length; i++) {
     for (let k = 0; k < metaTags[i].keys.length; k++) owned.add(metaTags[i].keys[k]);
@@ -972,7 +1044,7 @@ export function injectMetadata(html: string, metaHtml: string, autoHtml = ""): s
       from = removals[i].end;
     }
     out = rebuilt + html.slice(from);
-    outLower = out.toLowerCase();
+    outLower = markupSource(out);
   }
   const cssPos = firstAuthorCssPos(outLower, span.start, close);
   const at = cssPos >= 0 ? cssPos : close;
@@ -1315,6 +1387,13 @@ async function serializeResponse(r: Response): Promise<
   let bodyEncoding: "base64" | undefined;
   if (r.body != null) {
     const rb: any = r.body;
+    const contentType = r.headers?.get("content-type") || "";
+    // Bun's Response exposes a stream, whereas the native shim retains the
+    // original byte body. Reading a binary stream as text replaces invalid
+    // UTF-8 bytes before the host ever sees them.
+    const binaryStream = typeof rb.getReader === "function"
+      && typeof r.arrayBuffer === "function"
+      && !/^(?:text\/|application\/(?:[^;]*\+)?(?:json|xml)|application\/(?:javascript|x-www-form-urlencoded))/i.test(contentType);
     const bytes =
       rb instanceof Uint8Array
         ? rb
@@ -1322,7 +1401,7 @@ async function serializeResponse(r: Response): Promise<
           ? new Uint8Array(rb)
           : typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView && ArrayBuffer.isView(rb)
             ? new Uint8Array(rb.buffer, rb.byteOffset, rb.byteLength)
-            : null;
+            : binaryStream ? new Uint8Array(await r.arrayBuffer()) : null;
     if (bytes) {
       // Byte body (binary download). A JS string can't carry raw bytes to
       // the host, so ship base64 + body_encoding; the host decodes it back
@@ -1368,7 +1447,7 @@ function composeTree(
   pageProps: any,
   template?: Layout,
   deepestLayoutExtraProps?: Record<string, unknown>,
-  loading?: () => Renderable,
+  loading?: (props?: { route?: { pathname?: string } }) => Renderable,
   // Request-scoped props passed to EVERY layout (not the page) alongside
   // `children` — e.g. `{ route: { pathname } }` so a root layout can render
   // locale-correct chrome + <html lang> server-side. Additive: layouts that
@@ -1419,7 +1498,7 @@ function composeReplacement(
 function injectEarlyHtml(html: string, snippet: string): string {
   if (!snippet) return html;
   // The real </head> or <body>: never one inside a head script's string.
-  const b = headBoundary(html.toLowerCase(), 0, html.length);
+  const b = headBoundary(markupSource(html), 0, html.length);
   if (b.kind === "close") return html.slice(0, b.at) + snippet + html.slice(b.at);
   if (b.kind === "body") return html.slice(0, b.gt + 1) + snippet + html.slice(b.gt + 1);
   return snippet + html;
@@ -1427,8 +1506,7 @@ function injectEarlyHtml(html: string, snippet: string): string {
 
 function injectLateHtml(html: string, snippet: string): string {
   if (!snippet) return html;
-  const lower = html.toLowerCase();
-  const bodyClose = lower.lastIndexOf("</body>");
+  const bodyClose = closingTagAt(html, "body", true);
   if (bodyClose >= 0) {
     return html.slice(0, bodyClose) + snippet + html.slice(bodyClose);
   }
@@ -1475,7 +1553,7 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
     loader,
     action,
     envelope,
-    islandLoaderHtml,
+    islandLoaderHtml: rawIslandLoaderHtml,
     errorBoundary,
     notFoundComponent,
     templateComponent,
@@ -1491,6 +1569,19 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
     dynamic,
     revalidate,
   } = args;
+  // Client navigation must replay the bootstrap outside <main>, while
+  // persistent layout scripts run only once.
+  const islandLoaderHtml = rawIslandLoaderHtml?.includes("<script>") ? rawIslandLoaderHtml.replace("<script>", "<script data-bext-island-loader>")
+    // The native bootstrap's lazy listeners close over a per-run script cache.
+    // Dispose them before replay so they cannot intercept a later island with
+    // the same component name and mistake its old bundle for a fresh mount.
+    .replaceAll("document.addEventListener(", "__bextListen(")
+    .replace("<script data-bext-island-loader>", `<script data-bext-island-loader>(function(){
+      if(window.__bextDisposeIslandLoader)window.__bextDisposeIslandLoader();
+      var listeners=[];
+      function __bextListen(type,handler,options){document.addEventListener(type,handler,options);listeners.push([type,handler,options]);}
+      window.__bextDisposeIslandLoader=function(){listeners.forEach(function(l){document.removeEventListener(l[0],l[1],l[2]);});listeners=[];};
+    `).replace("</script>", "})();</script>") : rawIslandLoaderHtml;
   // Scrub the reserved \x01 sentinel from all untrusted input before anything
   // reads it — closes the sentinel-forgery XSS path (see sanitizeEnvelope).
   sanitizeEnvelope(envelope);
@@ -1505,9 +1596,11 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
 
   // Request path, surfaced to layouts (not the page) so a root layout can
   // render locale-correct chrome + <html lang> server-side. Best-effort.
-  let _routePathname = "/";
-  try { _routePathname = new URL(envelope.request?.url ?? "").pathname || "/"; } catch { /* keep "/" */ }
-  const layoutProps = { route: { pathname: _routePathname } };
+  const _route = routeOfEnvelope(envelope);
+  const _routePathname = _route.pathname;
+  // Layouts may opt into shell-only navigation. Header access uses the same
+  // tracked Request as loaders, so response caches retain the required Vary.
+  const layoutProps = { route: { pathname: _routePathname, host: _route.host }, request: envelope.request?.url ? buildRequest(envelope) : undefined };
 
   let actionData: unknown = undefined;
   let data: unknown = undefined;
@@ -1614,7 +1707,7 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
   const resolvedMetadata = await resolveRouteMetadata(
     layoutMetadata,
     { metadata: staticMetadata, generateMetadata },
-    { params, searchParams, route: { pathname: _routePathname }, status: 200 },
+    { params, searchParams, route: { pathname: _routePathname, host: _route.host }, status: 200 },
   );
   // Auto-injected metadata-file head tags. These run alongside any
   // user-supplied static/generated metadata, spliced in the order icon →
@@ -1724,7 +1817,7 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
       const out = chunk;
       // The real </head> or <body> (a `"<body>"` string in a head script is
       // neither), found the same way as the buffered path's injectEarlyHtml.
-      const b = headBoundary(out.toLowerCase(), 0, out.length);
+      const b = headBoundary(markupSource(out), 0, out.length);
       if (b.kind === "close") {
         const headClose = b.at;
         injectedRuntime = true;
@@ -1757,9 +1850,10 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
     // at this point so everything from here onward is held back as
     // tail and post-shell reveals can be emitted before it.
     const findTailStart = (chunk: string): number => {
-      const lower = chunk.toLowerCase();
-      const a = lower.indexOf("</body>");
-      const b = lower.indexOf("</html>");
+      const direct = tokenScanEnabled();
+      const lower = direct ? chunk : chunk.toLowerCase();
+      const a = direct ? closingTagAt(chunk, "body") : lower.indexOf("</body>");
+      const b = direct ? closingTagAt(chunk, "html") : lower.indexOf("</html>");
       if (a < 0) return b;
       if (b < 0) return a;
       return Math.min(a, b);
@@ -1828,7 +1922,7 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
         // `<head>`/`</head>`/`<body>` inside a script string, a comment or
         // after body content has started does not.
         const joined = headBuffer + chunk;
-        const lower = joined.toLowerCase();
+        const lower = markupSource(joined);
         const h = leadingHeadOpen(lower);
         if (h === -1 || (h >= 0 && headBoundary(lower, h, lower.length).kind === null)) {
           headBuffer = joined;
@@ -1957,10 +2051,10 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
   // emitted there can fail to swap their placeholders. The fix
   // matches what the streaming sink does on the wire — same protocol,
   // just applied post-hoc on the buffered string.
-  const bodyClose = html.toLowerCase().lastIndexOf("</body>");
+  const bodyClose = closingTagAt(html, "body", true);
   if (bodyClose >= 0) {
     const tail = html.slice(bodyClose); // </body>...</html>...templates+swaps...
-    const htmlClose = tail.toLowerCase().indexOf("</html>");
+    const htmlClose = closingTagAt(tail, "html");
     if (htmlClose >= 0) {
       const closeTags = tail.slice(0, htmlClose + "</html>".length);
       const afterHtml = tail.slice(htmlClose + "</html>".length);
@@ -2031,12 +2125,12 @@ async function renderResponseFallback(
   // shell stays consistent. Other statuses pass through verbatim.
   if (r.status === 404 && notFoundComponent) {
     const params = envelope.params ?? {};
-    let _np = "/";
-    try { _np = new URL(envelope.request?.url ?? "").pathname || "/"; } catch { /* keep "/" */ }
+    const _nr = routeOfEnvelope(envelope);
+    const _np = _nr.pathname;
     // Layouts need the response status to emit head policy that belongs to the
     // document shell (notably a valid <meta name="robots" content="noindex">
     // for a 404). Existing layouts ignore this additive prop.
-    const layoutProps = { route: { pathname: _np }, status: 404 };
+    const layoutProps = { route: { pathname: _np, host: _nr.host }, request: envelope.request?.url ? buildRequest(envelope) : undefined, status: 404 };
     const headers: Array<[string, string]> = [["content-type", "text/html; charset=utf-8"]];
     if (r.headers && typeof (r.headers as any).forEach === "function") {
       (r.headers as any).forEach((v: string, k: string) => {
@@ -2073,9 +2167,9 @@ async function renderErrorBoundary(
     // generic 5xx.
     throw e;
   }
-  let _ep = "/";
-  try { _ep = new URL(envelope?.request?.url ?? "").pathname || "/"; } catch { /* keep "/" */ }
-  const layoutProps = { route: { pathname: _ep } };
+  const _er = routeOfEnvelope(envelope);
+  const _ep = _er.pathname;
+  const layoutProps = { route: { pathname: _ep, host: _er.host }, request: envelope.request?.url ? buildRequest(envelope) : undefined };
   const err = e instanceof Error ? e : new Error(String(e));
   const errorPage: Page = (_props: any) =>
     errorBoundary({ error: err, reset: () => {}, ...layoutProps });

@@ -32,6 +32,9 @@ import {
   isInspectRequest,
 } from "./inspect";
 import { gzipSync } from "zlib";
+import { decodeRouteResult } from "./prism-response";
+import type { RouteResult } from "./prism-runtime";
+import { Redirect, NotFound } from "./helpers";
 
 // ── Public API ──────────────────────────────────────────────────────────────
 
@@ -74,13 +77,8 @@ export type ServeOptions = PrismOptions;
 
 // ── Page helpers (throwable from pages, middleware, getServerData) ───────────
 
-/** Redirect to a URL. Throw this from middleware, getServerData, or page components. */
-export class Redirect {
-  constructor(public url: string, public status: 301 | 302 | 307 | 308 = 302) {}
-}
-
-/** Signal a 404 Not Found. Throw this from middleware, getServerData, or page components. */
-export class NotFound {}
+// Redirect / NotFound live in ./helpers (one class each for the whole framework).
+export { Redirect, NotFound };
 
 /** Redirect to a URL. Can be thrown or returned. */
 export function redirect(url: string, status: 301 | 302 | 307 | 308 = 302): never {
@@ -115,6 +113,9 @@ export function revalidateTag(_tag: string) {
   htmlCache.clear();
   depCache.clear();
 }
+
+// Let the barrel's revalidatePath/revalidateTag (./helpers) reach these caches.
+(globalThis as any).__bextServeRevalidate = { path: revalidatePath, tag: revalidateTag };
 
 // ── Globals ─────────────────────────────────────────────────────────────────
 
@@ -1481,9 +1482,7 @@ globalThis.__bextPrismRender_${key} = async function(envelopeJson) {
   return js;
 }
 
-type PrismRouteResult =
-  | { kind: "html"; body: string; hasIslands: boolean }
-  | { kind: "response"; status: number; headers: Array<[string, string]>; body: string };
+type PrismRouteResult = RouteResult;
 
 async function renderRoute(
   js: string,
@@ -1517,7 +1516,7 @@ async function renderRoute(
 
   const callRender = async (fn: any): Promise<PrismRouteResult> => {
     const encoded: string = await fn(envelopeJson);
-    return JSON.parse(encoded) as PrismRouteResult;
+    return decodeRouteResult(encoded);
   };
 
   // Load the SSR bundle. Try import() first (supports ESM + import.meta),
@@ -2587,7 +2586,8 @@ export function createServer(opts: PrismOptions = {}) {
   process.on("SIGINT", () => stopServer("SIGINT"));
 
   const proto = opts.tls ? "https" : "http";
-  console.log(`\n  ${proto}://localhost:${port}${opts.h3 ? "  (h1+h2+h3)" : ""}\n`);
+  console.log(`\n  ${proto}://localhost:${server.port}${opts.h3 ? "  (h1+h2+h3)" : ""}\n`);
+  return server;
 }
 
 async function handleRequest(
@@ -2792,7 +2792,9 @@ async function handleRequest(
             if (result.kind === "response") {
               const respHeaders = new Headers();
               for (const [k, v] of result.headers) respHeaders.append(k, v);
-              return new Response(result.body, { status: result.status, headers: respHeaders });
+              const body = result.body_encoding === "base64" ? bufferBody(Buffer.from(result.body, "base64")) : result.body;
+              return new Response(request.method === "HEAD" || [204, 205, 304].includes(result.status) ? null : body,
+                { status: result.status, headers: respHeaders });
             }
             let html = result.body;
             const hasIslands = result.hasIslands;

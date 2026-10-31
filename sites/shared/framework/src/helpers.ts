@@ -17,10 +17,16 @@ export function notFound(): never {
   throw new NotFound();
 }
 
-export function revalidatePath(_path: string) {
-  // No-op in client context. Server-side implementation is in serve.ts.
+// The Bun dev server (serve.ts) registers its cache invalidation here when it
+// loads, so these work under `createServer` without the barrel importing the
+// 120 KB server into every PRISM bundle. Elsewhere they are no-ops; bext's own
+// tag invalidation is `revalidateTag` from `@bext-stack/framework/cache`.
+type ServeRevalidate = { path(path: string): void; tag(tag: string): void };
+
+export function revalidatePath(path: string) {
+  (globalThis as { __bextServeRevalidate?: ServeRevalidate }).__bextServeRevalidate?.path(path);
 }
 
-export function revalidateTag(_tag: string) {
-  // No-op in client context.
+export function revalidateTag(tag: string) {
+  (globalThis as { __bextServeRevalidate?: ServeRevalidate }).__bextServeRevalidate?.tag(tag);
 }

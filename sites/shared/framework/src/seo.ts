@@ -9,8 +9,8 @@ export function robotsTxt(config: SeoConfig): BextResponse {
   return text(lines.join("\n"));
 }
 
-export function sitemapXml(config: SeoConfig, pages: PagesModule): BextResponse {
-  const paths = [...(pages.getPagePaths?.() ?? []), ...(config.additionalPaths ?? [])];
+export function sitemapXml(config: SeoConfig, pages?: PagesModule): BextResponse {
+  const paths = [...(pages?.getPagePaths?.() ?? []), ...(config.additionalPaths ?? [])];
   const now = new Date().toISOString().split("T")[0];
   const urls = paths
     .map((p) => `  <url><loc>https://${config.hostname}${p}</loc><lastmod>${now}</lastmod></url>`)

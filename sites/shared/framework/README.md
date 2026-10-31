@@ -51,6 +51,7 @@ export default function Page() {
 | `@bext-stack/framework/signals/hydrate` | `hydrateSignalsIsland` — pick up server DOM + attach reactivity |
 | `@bext-stack/framework/island` | `island(name, props, fallback)` for client-hydrated components |
 | `@bext-stack/framework/client` | `clientRuntime`, `clientRuntimeBody` (SPA navigation, prefetch, view-transitions) |
+| `@bext-stack/framework/page-lifecycle` | Opt-in lifecycle for classic page scripts in persistent shells |
 | `@bext-stack/framework/serve` | Standalone Bun server (alternative to bext-server's PRISM dispatcher) |
 | `@bext-stack/framework/react` | React SSR adapter (peer dep: `react`, `react-dom`) |
 | `@bext-stack/framework/solid` | Solid SSR adapter (peer dep: `solid-js`) |
@@ -437,3 +438,31 @@ HTTP response body — no buffering for streaming use cases.
 ## License
 
 MIT
+
+### Persistent shells and page scripts
+
+Layouts receive a tracked Request in props.request. Headers read there join the
+same cache dependency tracking as loaders. A shell may return only its content
+for X-Bext-Nav: 1 when X-Bext-Shell matches its current identity. Emit that
+identity on html[data-bext-shell] or meta[name=bext-shell]; mismatches force a
+full navigation. This compatibility token never grants authorization.
+
+clientRuntimeBody accepts navigationRoot, hardNavigationParams, prefetch:false,
+and softErrors:true. Programmatic calls use window.__bextNavigate(url,
+{replace, force}). The document receives bext:navigation-start, -cancel, -end
+and -error events with detail.path. Soft errors require an app-provided retry UI.
+
+Classic-script apps can opt into the page-lifecycle export: install
+pageLifecycleBody() in the persistent head and pass trusted rendered page content
+through scopedPageContent(). It preserves streamed content, scopes inline
+scripts, and loads local /islands/ scripts in order. Local /vendor/ dependencies
+share that queue but remain document-owned. Integrity-bearing, CDN, JSON and
+module scripts retain native semantics.
+
+Scoped scripts release document/window listeners, timers, observers and window
+exports when main changes. Pending GET/HEAD requests abort at navigation start.
+Submitted mutations finish; stale callbacks are suppressed after page disposal.
+This does not promise cancellation of server-side writes. Navigation-abandoned
+read promises intentionally do not settle; explicit caller aborts still reject.
+Libraries should register their cleanup with window.__bextPage.onDispose().
+Modules and resources created outside scoped scripts need their own lifecycle.

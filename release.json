@@ -1,21 +1,21 @@
 {
   "schema": 1,
-  "release": "20261004-bext-0.2.10-tsc-0.4.2",
+  "release": "20261031-bext-0.2.12-tsc-0.4.3-r2",
   "versions": {
-    "bext": "0.2.10",
-    "tsc-rs": "0.4.2",
-    "framework": "0.2.0"
+    "bext": "0.2.12",
+    "tsc-rs": "0.4.3",
+    "framework": "0.2.1"
   },
   "target": "x86_64-unknown-linux-gnu",
   "glibc_baseline": "2.31",
-  "archive_sha256": "0b60b3b2e734e4c2f28e5f001c73fa75b73f2a26d2988c378cdd265263bd121a",
+  "archive_sha256": "e7c3f43a482fe07cf97842211dd9d3d018e1d307b336470bfb5e58b2406103c4",
   "sources": {
-    "bext": "8147c89f9dd1d75302b8ac5b2fa7a1d3bd20bb04",
-    "ts-rs": "f881e291fbf75ead0aa316f431c6de692d4bf4d1"
+    "bext": "303aab3be6030d3ccd109e62c436ec8c21ff720d",
+    "ts-rs": "7c3dff759ca69bd3553767ed01352de8e413c161"
   },
   "upstream_sources": {
-    "bext": "9e6500d100927c1c34771555f84c90cc9de994b6",
-    "ts-rs": "dd3730a3e645d28615729af21ca9336a2517c78c"
+    "bext": "d23aa25f5d343dab83e31bb7fdbe5ab487f2d8e8",
+    "ts-rs": "07d253e6446ebcafcf337d6879e1c5ec224d602d"
   },
   "features": [
     "nginx-compat",
@@ -33,6 +33,7 @@
     "mqtt",
     "grpc",
     "automonique-term-ws",
+    "websocket-proxy",
     "bun-mimalloc"
   ],
   "build_smoke": {
@@ -44,7 +45,10 @@
       "api-get",
       "api-post",
       "static",
-      "404"
+      "404",
+      "tsrs-valid-input",
+      "tsrs-invalid-input",
+      "tsrs-no-emit"
     ]
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "@bext-stack/cli",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "Bext CLI with the matched PRISM framework and tsc-rs compiler; verifies and caches the portable native engine.",
   "bin": {
     "bext": "bin/bext.js"
@@ -38,7 +38,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "@bext-stack/framework": "0.2.0",
-    "@bext-stack/tsc-rs": "0.4.2"
+    "@bext-stack/framework": "0.2.1",
+    "@bext-stack/tsc-rs": "0.4.3"
   }
 }

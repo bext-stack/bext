@@ -8,8 +8,9 @@ declare global {
   function __readFileExists(path: string): boolean;
   /** List directory contents. Returns JSON array of filenames. */
   function __readDir(path: string): string;
-  /** Synchronous HTTP fetch. Returns JSON: { ok, status, body, error? } */
-  function __httpFetch(url: string, optsJson?: string): string;
+  /** Synchronous HTTP fetch. The host may return the envelope directly to
+   *  avoid wrapping its body in JSON. */
+  function __httpFetch(url: string, optsJson?: string, rawBody?: boolean): string | HttpFetchResult;
   /** Execute a SQLite query. Returns the result as a native V8 object
    *  ({ rows, columns } or { changes, last_insert_rowid }) since the
    *  `__dbQuery returns native V8 row objects` change; older builds returned
@@ -70,12 +71,20 @@ export function readDir(path: string): string[] {
   return JSON.parse(__readDir(path));
 }
 
+export interface HttpFetchResult {
+  ok: boolean;
+  status: number;
+  body: string;
+  error?: string;
+}
+
 /** Synchronous HTTP fetch. */
 export function httpFetch(
   url: string,
   opts?: { method?: string; headers?: Record<string, string>; body?: string; timeout_ms?: number },
-): { ok: boolean; status: number; body: string; error?: string } {
-  return JSON.parse(__httpFetch(url, opts ? JSON.stringify(opts) : undefined));
+): HttpFetchResult {
+  const raw = __httpFetch(url, opts ? JSON.stringify(opts) : undefined, true);
+  return typeof raw === "string" ? JSON.parse(raw) : raw;
 }
 
 /** Execute a SQLite query. */

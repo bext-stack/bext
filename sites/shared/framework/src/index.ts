@@ -63,7 +63,7 @@ export { island, islandScript } from "./island";
 
 // Server Islands (steal from Astro) — keep the page shell ISR-cached while a
 // personalized/dynamic fragment loads separately. See plan/bun-steals/.
-export { ServerIsland, serverIslandScript, readServerIslandProps, encodeServerIslandProps } from "./server-island";
+export { ServerIsland, serverIslandScript, readServerIslandProps, encodeServerIslandProps, isServerIslandRequest } from "./server-island";
 export type { ServerIslandProps } from "./server-island";
 
 // Partytown — run third-party scripts in a web worker, off the main thread
@@ -72,11 +72,11 @@ export { Partytown, partytownScript, partytownSrc } from "./partytown";
 export type { PartytownConfig } from "./partytown";
 
 // PRISM helpers (re-exported for convenience). `redirect` and
-// `notFound` are already exported from `./response` above; expose
-// only the remaining serve-side helpers here to avoid duplicate
-// export errors (the bundler — Bun's esbuild — refuses ambiguous
-// re-exports of the same name from two modules).
-export { Redirect, NotFound, revalidatePath, revalidateTag } from "./serve";
+// `notFound` are already exported from `./response` above. These come from
+// ./helpers, not ./serve: bext's compiler does not tree-shake, and importing
+// ./serve put the whole Bun dev server (120 KB, plus Tailwind, route CSS and
+// the client runtime) in every bundle that touched the barrel.
+export { Redirect, NotFound, revalidatePath, revalidateTag } from "./helpers";
 
 // Assets
 export { stylesheet, script, preload, preconnect, loadManifest, asset } from "./assets";
@@ -108,3 +108,8 @@ export type { SqlDialect, SqlTag, BextDb } from "./sql";
 // nonces, CDN URL rewrites, fragment injection (steal from Bun's HTMLRewriter).
 export { htmlRewrite } from "./bridge";
 export type { HtmlRule } from "./bridge";
+
+// Password hashing + PBKDF2 on bext's native pool, off the isolate thread
+// (steal from Bun.password). See plan/bun-steals/.
+export { password, pbkdf2 } from "./password";
+export type { PasswordAlgorithm, PasswordHashOptions, Pbkdf2Options } from "./password";

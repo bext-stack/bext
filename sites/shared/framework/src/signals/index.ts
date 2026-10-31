@@ -44,6 +44,7 @@ export type { Signal } from "./core";
 
 export const h = jsx.h;
 export const Fragment = jsx.Fragment;
+export const reactive = jsx.reactive;
 export const List = jsx.List;
 export const Show = jsx.Show;
 export const Switch = jsx.Switch;
@@ -65,10 +66,11 @@ export type { MountOptions, MountResult } from "./hydrate";
 // (which return strings). `renderSignalsToString` / `wrapSignalsIsland`
 // are the `const` bindings declared above.
 import type { SignalsRenderResult } from "./server";
+import type { Renderable } from "../jsx";
 
 export function signalsIsland(
   name: string,
-  Component: (props: any) => string,
+  Component: (props: any) => Renderable,
   props: any = {},
   opts?: { lazy?: "visible" | "idle" | "interaction" },
 ): string {
@@ -95,7 +97,7 @@ export type { ResumeState, ResumableRenderResult, ResumeModule } from "./resumab
  *  interaction (zero island JS on load; the loader replays the event). */
 export function resumableIsland(
   name: string,
-  Component: (props: any) => string,
+  Component: (props: any) => Renderable,
   props: any = {},
   opts: { lazy?: boolean } = {},
 ): string {

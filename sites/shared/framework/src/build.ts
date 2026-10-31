@@ -20,16 +20,24 @@
  * PRISM dev server (serve.ts) is for development only.
  * This build command is for production deployment via bext-server.
  *
+ * For an async Bun/Fetch deployment, use BEXT_BUILD_TARGET=bun. That emits
+ * .bext/standalone.js with fetch(Request), using the shared PRISM lifecycle.
+ * start.ts serves this artifact and public assets. It intentionally has a
+ * different filename from the native pool's synchronous production.js.
+ *
  * @module @bext-stack/framework/build
  */
 
 import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, existsSync, unlinkSync } from "fs";
 import { resolve, join, dirname } from "path";
 import { buildCSS } from "./tailwind";
+import { createStandaloneEntry } from "./build-standalone";
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
 export interface BuildOptions {
+  /** Async Fetch/Bun artifact, separate from the native synchronous pool bundle. */
+  target?: "native" | "bun";
   /** Root directory of the site. Default: cwd. */
   root?: string;
   /** Extra Tailwind source directories. */
@@ -140,6 +148,8 @@ export async function build(opts: BuildOptions = {}) {
   // ── Compat mode ────────────────────────────────────────────────────────
   const NEXTJS_COMPAT = process.env.BEXT_NEXTJS_COMPAT || "prism";
   const isFullCompat = NEXTJS_COMPAT === "full";
+  const standalone = (opts.target ?? process.env.BEXT_BUILD_TARGET ?? "native") === "bun";
+  if (standalone && isFullCompat) throw new Error("The Bun standalone target requires PRISM components");
 
   // Layout selection: compat=full → real layout.tsx, prism → prefer layout.prism.tsx
   const rootLayoutFile = isFullCompat
@@ -257,6 +267,9 @@ export async function build(opts: BuildOptions = {}) {
   }
   if (islandFiles.length) console.log(`  islands    ${islandFiles.length} (react)`);
   if (signalIslandFiles.length) console.log(`  signals    ${signalIslandFiles.length} (bext)`);
+  if (standalone && (clientPages.length || islandFiles.length)) {
+    throw new Error("The Bun standalone target supports PRISM and signals components; React hydration is not supported");
+  }
 
   // ── 4. Discover API routes ──────────────────────────────────────────────
   const apiRoutes: { routePath: string; filePath: string }[] = [];
@@ -281,7 +294,7 @@ export async function build(opts: BuildOptions = {}) {
   try { for (const f of readdirSync(CLIENT_DIR)) { if (f.endsWith(".js")) unlinkSync(CLIENT_DIR + "/" + f); } } catch {}
 
   const clientEntries: string[] = [];
-  const clientKeyMap: { type: "page" | "island"; key: string; routeOrName: string }[] = [];
+  const clientKeyMap: { type: "page" | "island" | "signal-island"; key: string; routeOrName: string }[] = [];
 
   // Full-page hydration entries
   for (const page of clientPages) {
@@ -403,8 +416,7 @@ export async function build(opts: BuildOptions = {}) {
       metadata = null;
     }
 
-    const relPage = p.routePath === "/" ? "../src/app/page.tsx" : `../src/app${p.routePath}/page.tsx`;
-    pageImports.push(`import * as Page_${i} from "${relPage}";`);
+    pageImports.push(`import * as Page_${i} from ${JSON.stringify(p.pagePath)};`);
     if (hasNested) pageImports.push(`import * as NestedLayout_${i} from "../src/app${routeDir}/layout.tsx";`);
     if (hasLoading) pageImports.push(`import * as Loading_${i} from "../src/app${routeDir || ""}/loading.tsx";`);
     if (hasError) pageImports.push(`import * as ErrorBoundary_${i} from "../src/app${routeDir || ""}/error.tsx";`);
@@ -416,7 +428,15 @@ export async function build(opts: BuildOptions = {}) {
     if (hasNested) pageEl = `React.createElement(NL${i}, { children: ${pageEl} })`;
     pageEl = `React.createElement(RootLayout, { children: ${pageEl} })`;
 
-    routeEntries.push(`  { path: ${JSON.stringify(p.routePath)}, dynamic: ${p.isDynamic}, catchAll: ${p.isCatchAll}, client: ${p.isClient}, meta: ${JSON.stringify(metadata)}, render: function(props) { var P${i} = Page_${i}.default || Page_${i}; ${hasNested ? `var NL${i} = NestedLayout_${i}.default || NestedLayout_${i};` : ""} ${hasLoading ? `var L${i} = Loading_${i}.default || Loading_${i};` : ""} ${hasError ? `var E${i} = ErrorBoundary_${i}.default || ErrorBoundary_${i};` : ""} return ${pageEl}; } }`);
+    if (!isFullCompat) {
+      pageEl = `P${i}(props)`;
+      if (hasNested) pageEl = `NL${i}({ ...props, children: ${pageEl} })`;
+      pageEl = `RootLayout({ ...props, children: ${pageEl} })`;
+    }
+    const lifecycleGuard = !isFullCompat && !standalone
+      ? `if (Page_${i}.loader || Page_${i}.getServerData || Page_${i}.action) throw new Error("PRISM loaders/actions require BEXT_BUILD_TARGET=bun");`
+      : "";
+    routeEntries.push(`  { path: ${JSON.stringify(p.routePath)}, dynamic: ${p.isDynamic}, catchAll: ${p.isCatchAll}, client: ${p.isClient}, meta: ${JSON.stringify(metadata)}, render: function(props) { ${lifecycleGuard} var P${i} = Page_${i}.default || Page_${i}; ${hasNested ? `var NL${i} = NestedLayout_${i}.default || NestedLayout_${i};` : ""} ${hasLoading ? `var L${i} = Loading_${i}.default || Loading_${i};` : ""} ${hasError ? `var E${i} = ErrorBoundary_${i}.default || ErrorBoundary_${i};` : ""} return ${pageEl}; } }`);
   }
 
   // API route imports
@@ -450,7 +470,7 @@ export async function build(opts: BuildOptions = {}) {
   }
 
   // Generate the __fetch entry
-  const ssrEntry = `
+  let ssrEntry = `
 import React, { Suspense } from "react";
 import ReactDOMServer from "react-dom/server";
 import { parseMultipart } from "@bext-stack/framework/multipart";
@@ -614,11 +634,11 @@ globalThis.__fetch = function(requestJson) {
   }
 
   var route = matched.route;
-  var props = matched.params;
+  var props = ${isFullCompat ? "matched.params" : '{ ...matched.params, params: matched.params, route: { pathname: path || "/" } }'};
 
   try {
     var element = route.render(props);
-    var html = ReactDOMServer.renderToString(element);
+    ${isFullCompat ? "var html = ReactDOMServer.renderToString(element);" : 'if (element && typeof element.then === "function") throw new Error("Async PRISM rendering requires BEXT_BUILD_TARGET=bun");\n    var html = String(element);\n    if (/^<html[\\s>]/i.test(html)) html = "<!DOCTYPE html>" + html;'}
 
     // Metadata
     html = injectMeta(html, route.meta);
@@ -672,6 +692,11 @@ globalThis.__fetch = function(requestJson) {
 };
 `;
 
+  if (standalone) {
+    ssrEntry = createStandaloneEntry({ appDir: APP_DIR, rootLayoutFile, pages, apiRoutes,
+      islandManifest, signalIslandManifest });
+  }
+
   const ssrEntryFile = CACHE_DIR + "/ssr_production.tsx";
   writeFileSync(ssrEntryFile, ssrEntry);
 
@@ -681,11 +706,12 @@ globalThis.__fetch = function(requestJson) {
   if (isFullCompat) ssrPlugins.push(createNextCompatPlugin());
   ssrPlugins.push(createIslandSSRPlugin());
 
+  const ssrName = standalone ? "standalone.js" : "production.js";
   const ssrResult = await Bun.build({
     entrypoints: [ssrEntryFile],
     outdir: CACHE_DIR,
     target: "bun",
-    naming: "production.js",
+    naming: ssrName,
     define: getBuildDefines(),
     plugins: ssrPlugins,
     external: nextjsExternals.length ? nextjsExternals : undefined,
@@ -697,7 +723,7 @@ globalThis.__fetch = function(requestJson) {
   }
 
   const ssrSize = ssrResult.outputs[0]?.size ?? 0;
-  console.log(`  ssr        ${(ssrSize / 1024).toFixed(1)} KB  (.bext/production.js)`);
+  console.log(`  ssr        ${(ssrSize / 1024).toFixed(1)} KB  (.bext/${ssrName})`);
 
   // Write build info
   const buildInfo = {
@@ -707,7 +733,8 @@ globalThis.__fetch = function(requestJson) {
     apiRoutes: apiRoutes.length,
     clientManifest,
     islandManifest,
-    ssrBundle: ".bext/production.js",
+    target: standalone ? "bun" : "native",
+    ssrBundle: `.bext/${ssrName}`,
   };
   writeFileSync(CACHE_DIR + "/build-info.json", JSON.stringify(buildInfo, null, 2));
 

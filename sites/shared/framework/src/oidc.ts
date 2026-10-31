@@ -69,6 +69,8 @@ export type FlowCarrier = "ret" | "popup";
 export interface OidcClientConfig {
   /** Authorization server. Default `https://auth.1clic.pro` (the bext IdP). */
   issuer?: string;
+  /** Branded browser endpoint; token issuer validation stays unchanged. */
+  authorizationOrigin?: string;
   /** OAuth client id (public — no secret is sent, PKCE only). */
   clientId: string;
   /** Space-delimited scopes. Default `openid profile email offline_access`. */
@@ -295,7 +297,7 @@ export function createOidcClient<T extends Record<string, unknown> = Record<stri
         code_challenge: args.codeChallenge,
         code_challenge_method: "S256",
       });
-      return ISSUER + authorizePath + "?" + qs.toString();
+      return (config.authorizationOrigin ?? ISSUER) + authorizePath + "?" + qs.toString();
     },
     async exchangeCode(args) {
       const body = new URLSearchParams({

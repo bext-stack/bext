@@ -6,6 +6,10 @@ const { ensureBinary, log } = require("../scripts/runtime.js");
 
 (async () => {
   try {
+    if (process.argv.length === 3 && process.argv[2] === "upgrade") {
+      log("Upgrade this npm installation with npm install @bext-stack/cli@latest (add --global for a global installation).");
+      process.exit(1);
+    }
     const binary = await ensureBinary();
     const { resolveBinaryPath } = await import(pathToFileURL(require.resolve("@bext-stack/tsc-rs/lib/resolve.mjs")));
     const framework = path.dirname(require.resolve("@bext-stack/framework/jsx"));

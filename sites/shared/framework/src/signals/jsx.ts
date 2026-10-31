@@ -27,13 +27,26 @@
 // responsibility (mirrors the base runtime).
 
 import { isSignal, type Signal } from "./core";
-import { escapeHtml } from "../jsx";
+import { escapeHtml, type Renderable } from "../jsx";
 
 // ── Render context ─────────────────────────────────────────────────────
 
 export type RenderMode = "server" | "client";
 
 export type Reactive<T> = Signal<T> | (() => T);
+
+/** Typed pass-through for a reactive JSX child or attribute value in a
+ *  `"use signals"` file: `<p>Count: {reactive(count)}</p>`.
+ *
+ *  TypeScript reads `@jsxImportSource` only from comments before the first
+ *  statement, and bext requires `"use signals"` to come first, so such files
+ *  are type-checked against the base runtime's JSX, whose children cannot be
+ *  a Signal or thunk. This returns its argument unchanged; this runtime's h()
+ *  still receives the Signal / thunk and binds it reactively. Zero cost apart
+ *  from the call; no wrapper object. */
+export function reactive<T>(value: Reactive<T>): Renderable {
+  return value as unknown as Renderable;
+}
 
 export type Binding =
   | { type: "text"; markerId: number; reactive: Reactive<unknown> }
@@ -319,14 +332,22 @@ export function List<T>(props: {
   /** JSX expects a function child. Either a single `(item, i) => string`
    *  passed via `children`, or `props.render` if you prefer the explicit
    *  prop. The two are aliases. */
-  children?: (item: T, i: number) => string;
-  render?: (item: T, i: number) => string;
+  // Renderable: the global JSX namespace types a signals file's JSX as the
+  // base Renderable; this runtime's JSX returns strings, and the output is
+  // coerced with String() below either way.
+  children?: (item: T, i: number) => Renderable;
+  render?: (item: T, i: number) => Renderable;
   /** Stable identity per item. Recommended for non-trivial lists. */
   key?: (item: T, i: number) => string | number;
+  /** Alias of `key` for JSX: the automatic JSX runtime passes a `key`
+   *  attribute as jsx()'s third argument, never in props, so
+   *  `<List key={fn}>` reaches List unkeyed. Use `<List keyBy={fn}>`. */
+  keyBy?: (item: T, i: number) => string | number;
 }): string {
   const ctx = getRenderContext();
   const id = ctx.nextMarker++;
   const renderFn = props.render ?? props.children;
+  const keyFn = props.keyBy ?? props.key;
   if (typeof renderFn !== "function") {
     throw new Error("[signals] <List> requires a function child or `render` prop");
   }
@@ -340,17 +361,17 @@ export function List<T>(props: {
       markerId: id,
       reactive: props.each as Reactive<unknown[]>,
       render: renderFn as (item: any, i: number) => string,
-      key: props.key as ((item: any, i: number) => string | number) | undefined,
+      key: keyFn as ((item: any, i: number) => string | number) | undefined,
     });
   }
 
   let inner = "";
-  if (props.key) {
+  if (keyFn) {
     // Keyed: each item renders in a fresh subcontext so its
     // data-bs-* IDs are local. Wrap with per-item markers using the
     // sanitized key.
     for (let i = 0; i < arr.length; i++) {
-      const k = sanitizeKey(props.key(arr[i], i));
+      const k = sanitizeKey(keyFn(arr[i], i));
       const sub = createRenderContext(ctx.mode);
       setRenderContext(sub);
       let itemHtml: string;
@@ -404,11 +425,12 @@ function sanitizeKey(k: string | number): string {
  *  inside <Show>). */
 export function Show(props: {
   when: Reactive<unknown>;
-  /** Active branch render. Either a function child or `props.body`. */
-  children?: () => string;
-  body?: () => string;
+  /** Active branch render. Either a function child or `props.body`.
+   *  Renderable for the same reason as List's render (coerced below). */
+  children?: () => Renderable;
+  body?: () => Renderable;
   /** Optional render for the falsy branch. Defaults to empty string. */
-  fallback?: () => string;
+  fallback?: () => Renderable;
 }): string {
   const ctx = getRenderContext();
   const id = ctx.nextMarker++;
@@ -425,8 +447,8 @@ export function Show(props: {
       type: "show",
       markerId: id,
       when: props.when,
-      body,
-      fallback: props.fallback,
+      body: body as () => string,
+      fallback: props.fallback as (() => string) | undefined,
     });
   }
 

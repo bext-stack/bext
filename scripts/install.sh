@@ -84,8 +84,18 @@ fi
 pointer="$dir/.bext-current-$$"
 $privilege ln -s ".bext-releases/$release/bin" "$pointer"
 $privilege mv -Tf "$pointer" "$dir/.bext-current"
-for name in bext tsc-rs bext-framework; do
-  case "$name" in bext) target=.bext-current/bext-server ;; *) target=.bext-current/$name ;; esac
+for name in bext tsc-rs bext-framework tsrs; do
+  [ "$name" != tsrs ] || [ -x "$destination/bin/tsrs" ] || continue
+  case "$name" in
+    bext)
+      if [ -x "$destination/bin/bext" ]; then
+        target=.bext-current/bext
+      else
+        target=.bext-current/bext-server
+      fi
+      ;;
+    *) target=.bext-current/$name ;;
+  esac
   alias="$dir/.bext-alias-$$"
   $privilege ln -s "$target" "$alias"
   if [ -d "$dir/$name" ] && [ ! -L "$dir/$name" ]; then

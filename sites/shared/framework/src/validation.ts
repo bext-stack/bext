@@ -349,7 +349,7 @@ export interface ObjectValidator<S extends Shape> extends Validator<ObjectOutput
   readonly shape: S;
 }
 
-function makeObject<S extends Shape>(shape: S, opts: { strict?: string | false }): ObjectValidator<S> {
+function makeObject<S extends Shape>(shape: S, opts: { strict?: string | boolean }): ObjectValidator<S> {
   const run: Run<ObjectOutput<S>> = (input, path) => {
     if (input === undefined || input === null) return issue(path, "Required", "required");
     if (typeof input !== "object" || Array.isArray(input)) return issue(path, "Must be an object", "type");

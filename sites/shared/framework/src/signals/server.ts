@@ -17,6 +17,7 @@
 // reconciliation, no double render of the markup.
 
 import { createRenderContext, setRenderContext } from "./jsx";
+import type { Renderable } from "../jsx";
 
 export interface SignalsRenderResult {
   /** HTML produced by the component, with `<!--bsN-->` and
@@ -37,7 +38,9 @@ export interface SignalsRenderResult {
  *  synchronous render units. Async data should sit above the island
  *  in a regular bext component (which can be Suspense-streamed). */
 export function renderSignalsToString(
-  Component: (props: any) => string,
+  // Signals components return strings at runtime; the global JSX namespace
+  // types their JSX as Renderable, so accept that (non-strings are coerced).
+  Component: (props: any) => Renderable,
   props: any = {},
 ): SignalsRenderResult {
   const ctx = createRenderContext("server");

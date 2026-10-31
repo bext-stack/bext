@@ -76,7 +76,8 @@ export function createSite(config: SiteConfig): void {
     const page = config.pages?.getPage(path);
     if (page) {
       const renderCtx: RenderContext = { path, authHtml, user: req.auth_user, request: req };
-      const body = config.template.renderPage(page, renderCtx);
+      // Same fallback as the 404 below: without a template, serve the page HTML as-is.
+      const body = config.template ? config.template.renderPage(page, renderCtx) : page.html;
       const response = html(body);
       if (config.cacheTtlMs) {
         return serialize(cached(response, config.cacheTtlMs, ["page:" + path]));

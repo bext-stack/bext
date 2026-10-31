@@ -38,6 +38,12 @@ declare global {
       children: {};
     }
 
+    // Accepted on every element, components included. The automatic runtime
+    // passes `key` as jsx()'s third argument (ignored), never inside props.
+    interface IntrinsicAttributes {
+      key?: string | number;
+    }
+
     // Keep a component's required props REQUIRED. The permissive default makes
     // the whole prop bag `Partial`, so missing required props slip through;
     // this preserves `P` verbatim (minus any explicit `key`/`ref`, which JSX
@@ -51,11 +57,14 @@ declare global {
       id?: string;
       class?: string;
       for?: string;
-      style?: string | Record<string, string | number>;
+      // `object` also admits interface types such as React's CSSProperties
+      // (an interface has no implicit index signature, so it is not a
+      // Record): the runtime (formatStyle) serializes any object's keys.
+      style?: string | Record<string, string | number> | object;
       title?: string;
       lang?: string;
       dir?: "ltr" | "rtl" | "auto";
-      hidden?: boolean;
+      hidden?: boolean | "hidden";
       tabindex?: number | string;
       role?: string;
       slot?: string;
@@ -118,7 +127,7 @@ declare global {
       minlength?: number | string;
       maxlength?: number | string;
       pattern?: string;
-      multiple?: boolean;
+      multiple?: boolean | "multiple";
       accept?: string;
     }
 
@@ -158,8 +167,8 @@ declare global {
       value?: string | number;
       disabled?: boolean | "disabled";
       required?: boolean | "required";
-      multiple?: boolean;
-      size?: number;
+      multiple?: boolean | "multiple";
+      size?: number | string;
     }
 
     interface TextareaHTMLAttributes extends HTMLAttributes {
@@ -224,8 +233,8 @@ declare global {
     }
 
     interface TableCellHTMLAttributes extends HTMLAttributes {
-      colspan?: number;
-      rowspan?: number;
+      colspan?: number | string;
+      rowspan?: number | string;
       headers?: string;
       scope?: "row" | "col" | "rowgroup" | "colgroup";
     }

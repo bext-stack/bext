@@ -3,7 +3,8 @@
 // A site declares background jobs with `defineTask(name, handler)` and calls
 // `startTaskWorker()` once at the bottom of its worker entry (e.g.
 // `tools/task-worker.ts`). The Rust supervisor (`bext-server/src/task_pool.rs`)
-// spawns this entry with `bun run`, waits for the `BEXT_TASK_READY <port>` line,
+// spawns this entry with `bun run` (or a registered .aot artifact directly),
+// waits for the `BEXT_TASK_READY <port>` line,
 // then dispatches jobs to `POST /run`. The work runs here — in a real Bun event
 // loop with no render deadline and full I/O concurrency — instead of on the
 // shared V8 render pool (where a long job risks the slot-wide SIGKILL).

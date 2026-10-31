@@ -40,14 +40,18 @@
 //     string/number — the common case for compiled-JSX output.
 //
 // Renderable = anything h() / a component returns.
-export type Renderable =
+export type Renderable = SettledRenderable | Promise<SettledRenderable>;
+// What a Promise in a Renderable fulfills with. A Promise never fulfills with
+// another Promise (thenables are adopted), so the Promise member is not
+// recursive: `Promise<Renderable>` made Awaited<Renderable> self-referential
+// (TS1062 / TS5114 on async components returning JSX).
+export type SettledRenderable =
   | string
   | SafeHtml
   | number
   | boolean
   | null
   | undefined
-  | Promise<Renderable>
   | AsyncIterable<Renderable>
   | Renderable[];
 
@@ -338,7 +342,7 @@ export async function* asAsyncIterable(value: Renderable): AsyncIterable<string>
   }
   // Promise<Renderable>
   if (typeof (value as any).then === "function") {
-    const resolved = await (value as Promise<Renderable>);
+    const resolved = await (value as Promise<SettledRenderable>);
     yield* asAsyncIterable(resolved);
     return;
   }
@@ -497,7 +501,7 @@ async function* asyncElement(
  *  values are accepted (Promise<string> / AsyncIterable<string>) so a
  *  streamed-MDX child works without a wrapper. */
 export function Raw(props: {
-  html: string | Promise<string> | AsyncIterable<string>;
+  html: string | SafeHtml | Promise<string> | AsyncIterable<string>;
 }): Renderable {
   const v: any = props?.html;
   if (v == null) return "";

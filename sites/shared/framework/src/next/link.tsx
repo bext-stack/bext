@@ -13,7 +13,7 @@
 
 import React from "react";
 
-interface LinkProps extends React.AnchorHTMLAttributes<HTMLAnchorElement> {
+interface LinkProps extends Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {
   href: string | { pathname: string; query?: Record<string, string> };
   as?: string;
   prefetch?: boolean;

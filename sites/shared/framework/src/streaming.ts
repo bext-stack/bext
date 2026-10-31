@@ -32,30 +32,42 @@
 
 import { asAsyncIterable, h, SafeHtml, type Renderable } from "./jsx";
 
-// Module-level counter for unique boundary IDs within a single render.
-// Reset by `renderToStream()` for each new request to keep IDs stable.
-let _boundaryCounter = 0;
-export function _resetSuspenseCounter(): void {
-  _boundaryCounter = 0;
-}
-function nextBoundaryId(): number {
-  _boundaryCounter += 1;
-  return _boundaryCounter;
-}
-
-// Per-render queue of boundaries that suspended. The host's renderer
-// drains this after the main shell finishes, yielding each completed
-// boundary's <template> + <script>. Module-level (not request-local)
-// because PRISM runs one request per V8 isolate context. If we move to
-// shared isolates we'll need to pass this through render context instead.
 type PendingBoundary = {
   id: number;
   realChildrenIter: AsyncIterable<string>;
 };
-let _pending: PendingBoundary[] = [];
-export function _drainPending(): PendingBoundary[] {
-  const drained = _pending;
-  _pending = [];
+type SuspenseState = { counter: number; pending: PendingBoundary[] };
+const requestStates = new WeakMap<object, SuspenseState>();
+// Standalone helpers without host request scopes retain serial-render semantics.
+let standaloneState: SuspenseState = { counter: 0, pending: [] };
+
+// Multiplexed renders share a module context. Bext's native promise hooks
+// retain the request owner across async/await, timers and nested boundaries.
+// Weak keys let completed/cancelled requests release their boundary state.
+function requestOwner(): object | undefined {
+  return (globalThis as any).__bextCurrentRequestScope?.();
+}
+function suspenseState(): SuspenseState {
+  const owner = requestOwner();
+  if (!owner) return standaloneState;
+  let state = requestStates.get(owner);
+  if (!state) {
+    state = { counter: 0, pending: [] };
+    requestStates.set(owner, state);
+  }
+  return state;
+}
+export function _resetSuspenseCounter(): void {
+  suspenseState().counter = 0;
+}
+
+// Per-render queue of boundaries that suspended. The host's renderer
+// drains this after the main shell finishes, yielding each completed
+// boundary's <template> + <script>. Capture the render's state when starting
+// its stream; another request or later error render must not replace it.
+export function _drainPending(state = suspenseState()): PendingBoundary[] {
+  const drained = state.pending;
+  state.pending = [];
   return drained;
 }
 
@@ -83,9 +95,10 @@ export function Suspense(props: { fallback?: Renderable; children?: Renderable }
 
   // Anything that isn't a primitive may suspend. Materialize the
   // streaming path: emit placeholder, queue real content for later.
-  const id = nextBoundaryId();
+  const state = suspenseState();
+  const id = ++state.counter;
   const realChildrenIter = asAsyncIterable(children);
-  _pending.push({ id, realChildrenIter });
+  state.pending.push({ id, realChildrenIter });
 
   // Inline placeholder. The fallback is itself rendered through
   // asAsyncIterable so async fallbacks are fine (rare but allowed).
@@ -120,21 +133,23 @@ export const SUSPENSE_CLIENT_RUNTIME = `<script>window.__bextSuspense={swap:func
  *  re-run the page and any side effects. A suspended Suspense yields an
  *  AsyncIterable that bubbles up through `h()`'s async path, so a string /
  *  SafeHtml root already implies `_pending` is empty; the explicit
- *  `_pending.length === 0` guard keeps that correct even if it ever changes. */
+ *  pending-queue guard keeps that correct even if it ever changes. */
 export function renderTree(
   Component: (props: any) => Renderable,
   props: any,
 ): { html: string } | { stream: AsyncIterable<string> } {
-  _resetSuspenseCounter();
-  _pending = [];
+  const state: SuspenseState = { counter: 0, pending: [] };
+  const owner = requestOwner();
+  if (owner) requestStates.set(owner, state);
+  else standaloneState = state;
   const root = Component(props);
-  if (_pending.length === 0) {
+  if (state.pending.length === 0) {
     if (root instanceof SafeHtml) return { html: root.s };
     if (typeof root === "string") return { html: root };
     if (typeof root === "number" || typeof root === "boolean") return { html: String(root) };
     if (root == null) return { html: "" };
   }
-  return { stream: streamRoot(root) };
+  return { stream: streamRoot(root, state) };
 }
 
 /** Buffered convenience: render a tree to a single string, taking the sync
@@ -191,41 +206,59 @@ export async function* renderToStream(
  *  the wire. Split out of `renderToStream` so `renderTree`'s sync fast path can
  *  evaluate the component exactly once and still share the boundary-drain
  *  tail. */
-async function* streamRoot(root: Renderable): AsyncIterable<string> {
+async function* streamRoot(root: Renderable, state: SuspenseState): AsyncIterable<string> {
   // Shell — stream the (already-evaluated) page tree.
   for await (const chunk of asAsyncIterable(root)) {
     yield chunk;
   }
 
-  // The shell is done. Any pending Suspense boundaries are now in
-  // `_pending`. Race their AsyncIterables in parallel and emit each
-  // boundary's real-content template+swap the moment it settles —
-  // not after the slowest sibling. To identify which entry resolved
-  // (vanilla Promise.race only tells you the value), wrap each
-  // promise so its resolution carries (id, body, self) where `self`
-  // is the promise we want to remove from the in-flight set.
-  type Settled = { id: number; body: string; self: Promise<Settled> };
-  const inflight = new Set<Promise<Settled>>();
+  // Each boundary registers one completion. Repeated Promise.race(inflight)
+  // attached N + (N-1) + ... + 1 reactions and retained them on slow siblings.
+  // This queue does linear scheduling work while preserving completion order.
+  type Settled = { ok: true; id: number; body: string } | { ok: false; error: unknown };
+  let ready: Array<Settled | undefined> = [];
+  let read = 0, pending = 0, closed = false;
+  let wake: (() => void) | undefined;
+  const complete = (result: Settled): void => {
+    if (closed) return;
+    ready.push(result);
+    const notify = wake;
+    wake = undefined;
+    notify?.();
+  };
   const start = (b: PendingBoundary): void => {
-    let p!: Promise<Settled>;
-    p = (async () => {
+    pending++;
+    (async () => {
       let body = "";
       for await (const chunk of b.realChildrenIter) body += chunk;
-      return { id: b.id, body, self: p };
-    })();
-    inflight.add(p);
+      return body;
+    })().then(
+      body => complete({ ok: true, id: b.id, body }),
+      error => complete({ ok: false, error }),
+    );
   };
 
-  for (const b of _drainPending()) start(b);
-
-  while (inflight.size > 0) {
-    const { id, body, self } = await Promise.race(inflight);
-    inflight.delete(self);
-    yield `<template data-suspense-real="${id}">${body}</template>`;
-    yield `<script>__bextSuspense.swap(${id})</script>`;
-    // Boundaries that suspended inside the resolved one surface here —
-    // race them alongside any still in flight.
-    for (const b of _drainPending()) start(b);
+  try {
+    for (const b of _drainPending(state)) start(b);
+    while (pending > 0) {
+      if (read === ready.length) await new Promise<void>(resolve => { wake = resolve; });
+      const result = ready[read]!;
+      ready[read++] = undefined;
+      if (read === ready.length) { ready = []; read = 0; }
+      pending--;
+      if (!result.ok) throw result.error;
+      const { id, body } = result;
+      // Keep the template and its commit together: one IPC frame/compression
+      // flush per reveal, with no added wait for other boundaries.
+      yield `<template data-suspense-real="${id}">${body}</template><script>__bextSuspense.swap(${id})</script>`;
+      for (const b of _drainPending(state)) start(b);
+    }
+  } finally {
+    closed = true;
+    ready = [];
+    // Late completions remain observed, but cannot retain output in a stream
+    // the consumer has abandoned. Native request cancellation stops its I/O.
+    state.pending = [];
   }
 }
 
