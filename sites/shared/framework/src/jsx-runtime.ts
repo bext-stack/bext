@@ -41,3 +41,4 @@ function jsx(tag: any, props: any, _key?: any): Renderable {
 }
 
 export { jsx, jsx as jsxs, jsx as jsxDEV, Fragment };
+export type { JSX } from "./jsx-types";

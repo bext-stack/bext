@@ -40,20 +40,37 @@ export interface Cache {
 
 /** In-process TTL store (a Map). Per-V8-isolate — good for request-scoped /
  *  short-lived caching and tests; use `kvStore` for cross-request/process. */
-export function memoryStore(): CacheStore {
+export function memoryStore(maxEntries = 10_000): CacheStore {
   const map = new Map<string, { value: string; expiresAt: number | null }>();
   return {
     get(key) {
       const e = map.get(key);
       if (!e) return null;
-      if (e.expiresAt !== null && Date.now() > e.expiresAt) {
+      if (e.expiresAt !== null && Date.now() >= e.expiresAt) {
         map.delete(key);
         return null;
       }
       return e.value;
     },
     set(key, value, ttlSecs) {
-      map.set(key, { value, expiresAt: ttlSecs ? Date.now() + ttlSecs * 1000 : null });
+      const now = Date.now();
+      if (ttlSecs !== undefined && ttlSecs <= 0) {
+        map.delete(key);
+        return;
+      }
+      if (!map.has(key) && map.size >= maxEntries) {
+        for (const [k, v] of map) {
+          if (v.expiresAt !== null && now >= v.expiresAt) map.delete(k);
+        }
+        if (map.size >= maxEntries) {
+          const oldest = map.keys().next().value;
+          if (oldest !== undefined) map.delete(oldest);
+        }
+      }
+      map.set(key, {
+        value,
+        expiresAt: ttlSecs !== undefined ? now + ttlSecs * 1000 : null,
+      });
     },
     delete(key) {
       map.delete(key);
@@ -64,17 +81,17 @@ export function memoryStore(): CacheStore {
 /** A store backed by bext's SDK KV over loopback (cross-request, shared). */
 export function kvStore(opts: { appId: string; endpoint?: string }): CacheStore {
   const base = opts.endpoint ?? "http://127.0.0.1/__bext/sdk";
-  const headers = {
+  const reqHeaders = () => ({
     "content-type": "application/json",
     "X-Bext-App-Id": opts.appId,
     ...sdkWireHeaders(opts.appId),
-  };
+  });
   return {
     // The SDK KV routes are POST-only and read `ttl`. The server stores the
     // JSON encoding of `value`, so `get` decodes exactly one layer to hand
     // back the string that was `set`.
     async get(key) {
-      const r = await fetch(`${base}/kv/get`, { method: "POST", headers, body: JSON.stringify({ key }) });
+      const r = await fetch(`${base}/kv/get`, { method: "POST", headers: reqHeaders(), body: JSON.stringify({ key }) });
       if (!r.ok) return null;
       const j: any = await r.json().catch(() => ({}));
       const raw = j?.value;
@@ -88,10 +105,12 @@ export function kvStore(opts: { appId: string; endpoint?: string }): CacheStore 
       }
     },
     async set(key, value, ttlSecs) {
-      await fetch(`${base}/kv/set`, { method: "POST", headers, body: JSON.stringify({ key, value, ttl: ttlSecs || undefined }) });
+      const r = await fetch(`${base}/kv/set`, { method: "POST", headers: reqHeaders(), body: JSON.stringify({ key, value, ttl: ttlSecs || undefined }) });
+      if (!r.ok) throw new Error(`kvStore.set failed: HTTP ${r.status}`);
     },
     async delete(key) {
-      await fetch(`${base}/kv/delete`, { method: "POST", headers, body: JSON.stringify({ key }) });
+      const r = await fetch(`${base}/kv/delete`, { method: "POST", headers: reqHeaders(), body: JSON.stringify({ key }) });
+      if (!r.ok) throw new Error(`kvStore.delete failed: HTTP ${r.status}`);
     },
   };
 }

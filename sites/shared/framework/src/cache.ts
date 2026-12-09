@@ -40,7 +40,7 @@
  *    refreshes).
  */
 
-import { safe, type SafeHtml } from "./jsx";
+import { safe, SafeHtml } from "./jsx";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -53,6 +53,8 @@ declare global {
     | undefined;
   // eslint-disable-next-line no-var
   var __bextRevalidateTag: ((tag: string) => number) | undefined;
+  // eslint-disable-next-line no-var
+  var __bextCacheTag: ((...tags: Array<string | string[]>) => void) | undefined;
   // eslint-disable-next-line no-var
   var __bextRoutePath: string | undefined;
 }
@@ -93,6 +95,21 @@ export function revalidateTag(tag: string): number {
   }
 }
 
+/** Explicitly associate the currently rendering document with one or more
+ *  cache invalidation tags (RUN-02). When `revalidateTag(tag)` or a tag purge
+ *  runs later, only cached documents depending on `tag` are invalidated. */
+export function cacheTag(...tags: string[]): void {
+  const fn = globalThis.__bextCacheTag;
+  if (typeof fn !== "function" || tags.length === 0) {
+    return;
+  }
+  try {
+    fn(tags);
+  } catch {
+    // Best-effort outside a host isolate.
+  }
+}
+
 export interface ISRProps {
   /** Stable cache key. Must be unique within `routePath` (or globally
    *  if `routePath` is left at its default). Disambiguate per-instance
@@ -113,8 +130,8 @@ export interface ISRProps {
   /** Function returning the HTML for the cached subtree. The returned
    *  string is injected verbatim via `Raw` — caller is responsible for
    *  sanitization. Async functions are supported (return
-   *  `Promise<string>`). */
-  children: () => string | Promise<string>;
+   *  `Promise<string | SafeHtml>`). */
+  children: () => string | SafeHtml | Promise<string | SafeHtml>;
 }
 
 /** ISR fragment-cache boundary. See module doc. */
@@ -123,7 +140,8 @@ export function ISR(props: ISRProps): SafeHtml | Promise<SafeHtml> {
   if (!cacheKey) {
     // Empty key → no caching. Render and return.
     const html = callChild(props.children);
-    return typeof html === "string" ? safe(html) : Promise.resolve(html).then(safe);
+    if (html instanceof SafeHtml) return html;
+    return typeof html === "string" ? safe(html) : Promise.resolve(html).then((v) => (v instanceof SafeHtml ? v : safe(String(v))));
   }
   const ttl = numberOr(props.ttl, 60);
   const swr = numberOr(props.swr, 0);
@@ -157,10 +175,13 @@ export function ISR(props: ISRProps): SafeHtml | Promise<SafeHtml> {
   // Preserve PRISM's synchronous string renderer for synchronous fragments and
   // cache hits. An unnecessary Promise makes every ancestor use async rendering.
   const html = callChild(props.children);
-  return typeof html === "string" ? rendered(html) : Promise.resolve(html).then(rendered);
+  if (html instanceof SafeHtml) return rendered(html.s);
+  return typeof html === "string"
+    ? rendered(html)
+    : Promise.resolve(html).then((v) => rendered(v instanceof SafeHtml ? v.s : String(v)));
 }
 
-function callChild(child: ISRProps["children"]): string | Promise<string> {
+function callChild(child: ISRProps["children"]): string | SafeHtml | Promise<string | SafeHtml> {
   if (typeof child === "function") {
     return child();
   }

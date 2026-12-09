@@ -12,6 +12,8 @@
 // bext.config.toml) once the compiled bundle itself starts to vary
 // (data-bext-loc attribute injection via tsc-rs react-jsxdev).
 
+import { INSPECT_RUNTIME_FN } from "./runtime-assets/generated/manifest";
+
 /** True when `?bext_inspect=1` is on the URL. */
 export function isInspectRequest(req: Request): boolean {
   try {
@@ -37,25 +39,8 @@ const INSPECT_RUNTIME_VERSION = "1";
  * caller-supplied parent origin embedded in the inspect grant.
  */
 export function getInspectScript(): string {
-  return (
-    '<script data-bext-inspect="' + INSPECT_RUNTIME_VERSION + '">(function(){' +
-    "try{" +
-    // Avoid double-init if a layout/nested doc somehow injects twice
-    "if(window.__bextInspectReady)return;" +
-    "window.__bextInspectReady=true;" +
-    "function send(){" +
-    "try{" +
-    "var msg={type:'bext:inspect-ready',v:" + INSPECT_RUNTIME_VERSION + ",ts:Date.now()," +
-    "href:String(location.href||''),phase:'phase-1-noop'};" +
-    "if(window.parent&&window.parent!==window)window.parent.postMessage(msg,'*');" +
-    "}catch(_){}" +
-    "}" +
-    "if(document.readyState==='loading'){" +
-    "document.addEventListener('DOMContentLoaded',send,{once:true});" +
-    "}else{send();}" +
-    "}catch(_){}" +
-    "})();</script>"
-  );
+  // Bundled from `./runtime-assets/inspect.client.ts`.
+  return `<script data-bext-inspect="${INSPECT_RUNTIME_VERSION}">${INSPECT_RUNTIME_FN}(${Number(INSPECT_RUNTIME_VERSION)});</script>`;
 }
 
 /** Header name used to surface the inspect-runtime version + presence

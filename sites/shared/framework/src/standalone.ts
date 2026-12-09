@@ -1,5 +1,6 @@
 import { runRoute } from "./prism-runtime";
 import type { RunRouteArgs } from "./prism-runtime";
+import { firstMatch, specificityCmp } from "./prism-match";
 
 type Module = Record<string, any>;
 export interface StandalonePage {
@@ -18,48 +19,19 @@ export interface StandaloneOptions {
   islandLoaderHtml: string;
 }
 
-function paramsFor(path: string, pattern: string): Record<string, string> | null {
-  const parts = path.split("/").filter(Boolean);
-  const segments = pattern.split("/").filter(Boolean);
-  const params: Record<string, string> = Object.create(null);
-  for (let i = 0; i < segments.length; i++) {
-    const segment = segments[i];
-    const optional = segment.startsWith("[[...");
-    if (optional || segment.startsWith("[...")) {
-      if (!optional && i >= parts.length) return null;
-      params[segment.slice(optional ? 5 : 4, optional ? -2 : -1)] = parts.slice(i).map(decodeURIComponent).join("/");
-      return params;
-    }
-    if (i >= parts.length) return null;
-    if (segment.startsWith("[")) params[segment.slice(1, -1)] = decodeURIComponent(parts[i]);
-    else if (segment !== parts[i]) return null;
-  }
-  return parts.length === segments.length ? params : null;
-}
-
-function precedence(a: { path: string }, b: { path: string }): number {
-  const left = a.path.split("/").filter(Boolean), right = b.path.split("/").filter(Boolean);
-  const rank = (part: string) => part.startsWith("[[...") ? 0 : part.startsWith("[...") ? 1 : part.startsWith("[") ? 2 : 3;
-  for (let i = 0; i < Math.min(left.length, right.length); i++) {
-    const difference = rank(right[i]) - rank(left[i]);
-    if (difference) return difference;
-  }
-  return left.length - right.length;
-}
-
 /** Bun/Fetch entry point. Uses the same route lifecycle as native PRISM. */
 export function createStandaloneFetch(options: StandaloneOptions): (request: Request) => Promise<Response> {
-  const pages = [...options.pages].sort(precedence);
-  const apiRoutes = [...options.apiRoutes].sort(precedence);
+  const pages = [...options.pages].sort((a, b) => specificityCmp(a.path, b.path));
+  const apiRoutes = [...options.apiRoutes].sort((a, b) => specificityCmp(a.path, b.path));
   return async (request) => {
     try {
       const path = new URL(request.url).pathname.replace(/\/$/, "") || "/";
       const intercepted = await options.middleware?.(request, { path });
       if (intercepted instanceof Response) return intercepted;
       if (path === "/api" || path.startsWith("/api/")) {
-        for (const route of apiRoutes) {
-          const params = paramsFor(path, route.path);
-          if (!params) continue;
+        const matchedApi = firstMatch(path, apiRoutes, (r) => r.path);
+        if (matchedApi) {
+          const { route, params } = matchedApi;
           const method = request.method.toUpperCase();
           const handler = route.handler[method] ?? (method === "HEAD" ? route.handler.GET : undefined) ?? route.handler.default;
           if (typeof handler !== "function") return new Response("Method Not Allowed", { status: 405 });
@@ -69,9 +41,9 @@ export function createStandaloneFetch(options: StandaloneOptions): (request: Req
         }
         return new Response("Not Found", { status: 404 });
       }
-      for (const route of pages) {
-        const params = paramsFor(path, route.path);
-        if (!params) continue;
+      const matchedPage = firstMatch(path, pages, (r) => r.path);
+      if (matchedPage) {
+        const { route, params } = matchedPage;
         const url = new URL(request.url);
         const searchParams: Record<string, string | string[]> = Object.create(null);
         for (const [key, value] of url.searchParams) {

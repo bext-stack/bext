@@ -38,3 +38,4 @@ export function jsxDEV(tag: any, props: any, _key?: any) {
 
 export { Fragment };
 export { jsxDEV as jsx, jsxDEV as jsxs };
+export type { JSX } from "./src/jsx-types";

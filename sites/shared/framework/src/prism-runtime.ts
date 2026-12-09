@@ -33,7 +33,12 @@
 import { renderTree, collectRender, Suspense, SUSPENSE_CLIENT_RUNTIME } from "./streaming";
 import { getInspectScript } from "./inspect";
 import type { Renderable } from "./jsx";
-import { stripSentinel } from "./jsx";
+import { escapeHtml, stripSentinel } from "./jsx";
+import { requestIsUnused } from "./render-plan";
+import {
+  ISLAND_LOADER_DISPOSE_PREFIX,
+  ISLAND_LOADER_DISPOSE_SUFFIX,
+} from "./runtime-assets/generated/manifest";
 
 // True when the route envelope carries `?bext_inspect=1`. Detected from
 // searchParams so we don't re-parse the URL — the dispatcher already
@@ -181,15 +186,14 @@ export type RunRouteArgs = {
   /** The route's `export const revalidate` (`false` or seconds). Undefined when
    *  absent. */
   revalidate?: number | false;
+  /** The route's `export const tags = [...]` explicit cache tags (RUN-02). */
+  tags?: string[];
 };
 
-/** Escape a string for use inside an HTML attribute. */
+/** Escape a string for use inside an HTML attribute. Reuses `jsx.ts`'s
+ *  regex-bail `escapeHtml` so plain strings skip 4 chained `.replace()` calls. */
 function escapeAttr(s: string): string {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  return escapeHtml(typeof s === "string" ? s : String(s));
 }
 
 /** One `openGraph` / `twitter` image after normalisation. */
@@ -318,12 +322,7 @@ function renderRobotsContent(v: unknown): string | null {
  *  injectMetadata, which removes the layout's tags with the same keys. */
 export function renderMetadataHtml(meta: Record<string, unknown>): string {
   if (!meta || typeof meta !== "object") return "";
-  const esc = (s: string) =>
-    String(s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+  const esc = escapeAttr;
   const out: string[] = [];
   if (typeof meta.title === "string") {
     out.push(`<title>${esc(meta.title)}</title>`);
@@ -462,9 +461,8 @@ export function mergeMetadataLevels(levels: Array<Record<string, unknown> | null
     }
     template = nextTemplate;
   }
-  if (out) {
-    if (title !== undefined) out.title = title;
-    else delete out.title;
+  if (out && title !== undefined) {
+    out.title = title;
   }
   return out;
 }
@@ -497,12 +495,13 @@ async function resolveRouteMetadata(
  *  the headers, so reading it never marks the render as header dependent (the
  *  url is already part of every render cache key). Additive: layouts and
  *  generateMetadata that ignore `route.host` are unaffected. */
-function routeOfEnvelope(envelope: any): { pathname: string; host: string } {
+function routeOfEnvelope(envelope: any): { pathname: string; host: string; requestSafe: boolean } {
   try {
     const u = new URL(envelope?.request?.url ?? "");
-    return { pathname: u.pathname || "/", host: u.host || "" };
+    return { pathname: u.pathname || "/", host: u.host || "",
+      requestSafe: (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password };
   } catch {
-    return { pathname: "/", host: "" };
+    return { pathname: "/", host: "", requestSafe: false };
   }
 }
 
@@ -1053,9 +1052,9 @@ export function injectMetadata(html: string, metaHtml: string, autoHtml = ""): s
 
 const BODY_BEARING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-function deepStripSentinel(v: string | string[]): string | string[] {
-  if (typeof v === "string") return stripSentinel(v);
-  if (Array.isArray(v)) return v.map((x) => (typeof x === "string" ? stripSentinel(x) : x));
+function deepStripUrlSentinel(v: string | string[]): string | string[] {
+  if (typeof v === "string") return stripEncodedSentinel(v, "url");
+  if (Array.isArray(v)) return v.map((x) => (typeof x === "string" ? stripEncodedSentinel(x, "url") : x));
   return v;
 }
 
@@ -1066,20 +1065,67 @@ function deepStripSentinel(v: string | string[]): string | string[] {
  *  child escaping (a `\x01<script>` review/field would render live). Multipart
  *  bodies are NOT touched here (they may carry binary file data) — the
  *  multipart parser scrubs their text fields instead. See jsx `stripSentinel`. */
-function sanitizeEnvelope(envelope: RouteEnvelope): void {
+//
+// The raw byte is not the only spelling: a route decodes `%01` from the URL or
+// an urlencoded body, and `\u0001` from a JSON body, AFTER this scrub ran
+// (pentest 2026-11-16 XSS-01: /auth/error?reason=%01<tag> rendered raw). Those
+// encoded spellings are removed here too, so no decoder downstream can
+// rebuild the sentinel. A JSON `\\u0001` (an escaped backslash followed by
+// the text "u0001") is left alone.
+const ENCODED_SENTINEL_URL = /%01/gi;
+const ENCODED_SENTINEL_JSON = /((?:^|[^\\])(?:\\\\)*)\\u0001/gi;
+export function stripEncodedSentinel(s: string, kind: "url" | "json" | "form" | "text"): string {
+  let out = stripSentinel(s);
+  if ((kind === "url" || kind === "form") && out.indexOf("%01") !== -1) {
+    // Loop to fixed-point: `%0%011` collapses to `%01` after a single pass.
+    let prev: string;
+    do {
+      prev = out;
+      out = out.replace(ENCODED_SENTINEL_URL, "");
+    } while (out !== prev);
+  }
+  if (kind === "json" && out.indexOf("\\") !== -1 && /\\u0001/i.test(out)) {
+    // Loop: adjacent escapes share their boundary, one pass can leave one.
+    let prev: string;
+    do { prev = out; out = out.replace(ENCODED_SENTINEL_JSON, "$1"); } while (out !== prev);
+  }
+  return out;
+}
+export function sanitizeEnvelope(envelope: RouteEnvelope): void {
   if (!envelope) return;
   const p = envelope.params;
-  if (p) for (const k in p) p[k] = stripSentinel(p[k]);
+  if (p) for (const k in p) p[k] = stripEncodedSentinel(p[k], "url");
   const sp = envelope.searchParams;
-  if (sp) for (const k in sp) sp[k] = deepStripSentinel(sp[k]);
+  if (sp) for (const k in sp) sp[k] = deepStripUrlSentinel(sp[k]);
   const req = envelope.request;
   if (req) {
-    if (typeof req.url === "string") req.url = stripSentinel(req.url);
+    if (typeof req.url === "string") req.url = stripEncodedSentinel(req.url, "url");
     const h = req.headers;
     let ct = "";
-    if (h) for (const k in h) { h[k] = stripSentinel(h[k]); if (k.toLowerCase() === "content-type") ct = h[k]; }
-    if (typeof req.body === "string" && ct.toLowerCase().indexOf("multipart/") === -1) {
-      req.body = stripSentinel(req.body);
+    if (h) {
+      for (const k in h) {
+        const lk = k.toLowerCase();
+        // Cookies (and URL-like headers) are percent-decoded downstream via
+        // `decodeURIComponent`, so scrub `%01` in addition to raw `\x01`.
+        h[k] = lk === "cookie" || lk === "referer"
+          ? stripEncodedSentinel(h[k], "url")
+          : stripSentinel(h[k]);
+        if (lk === "content-type") ct = h[k];
+      }
+    }
+    const isMultipart = /^\s*multipart\//i.test(ct);
+    if (typeof req.body === "string" && !isMultipart) {
+      // Routes and validation helpers may parse a body as JSON or form-encoded
+      // regardless of the declared Content-Type, so always scrub both spellings
+      // to a fixed point (e.g. `\u00%0101` cannot collapse into `\u0001`).
+      let body = req.body;
+      let prev: string;
+      do {
+        prev = body;
+        body = stripEncodedSentinel(body, "form");
+        body = stripEncodedSentinel(body, "json");
+      } while (body !== prev);
+      req.body = body;
     }
   }
 }
@@ -1096,23 +1142,56 @@ function sanitizeEnvelope(envelope: RouteEnvelope): void {
  *
  *  Over-reporting is safe (key varies on more than needed → only a lower
  *  hit rate); UNDER-reporting is caught by the dispatcher's byte-identical
- *  determinism-by-observation confirmation. Interleaved renders on the
- *  multiplex share this module state, which can only over-report — the
- *  safe direction. Any full-map access (iteration/forEach) degrades to
+ *  determinism-by-observation confirmation. The set is per render (carried on
+ *  the request envelope), so interleaved renders on the multiplex never see
+ *  each other's names. Any full-map access (iteration/forEach) degrades to
  *  `"*"` = vary on everything (legacy key). */
-let __varyHdrs: Set<string> | null = null;
-let __varyAll = false;
+// Per-render vary state, carried on the request envelope so interleaved renders on the
+// multiplex never reset or read each other's set (a module-level set was reset by every
+// render start, so render B could erase header names render A had recorded and let A's
+// loader result be stored under the header-less anonymous key).
+type VaryState = { names: Set<string>; all: boolean };
 const VARY_MAX_NAMES = 16;
 
-function __varyRecord(name: unknown): void {
-  if (__varyHdrs) __varyHdrs.add(String(name).toLowerCase());
+function __varyOf(envelope: RouteEnvelope): VaryState | null {
+  return ((envelope as any).__bextVary as VaryState | undefined) ?? null;
 }
 function __varyMarkAll(): void {
-  __varyAll = true;
+  const scope = __currentScope();
+  const v = scope ? __varyByScope.get(scope) : undefined;
+  if (v) v.all = true;
 }
 // Hook for Rust-emitted wrapper code (e.g. the Next-style middleware shim)
 // that hands raw header collections to user code outside this module.
 (globalThis as any).__bextVaryMarkAll = __varyMarkAll;
+
+// Per-render vary state by request scope, so code with no request in hand (a
+// data helper that fell back to placeholder content) can keep THIS render out
+// of the shared caches: "vary on all" blocks the path-keyed ISR store and the
+// anonymous auto loader cache. Over-reporting is safe (see above). The scope
+// object is the same across the render's awaits and differs per request.
+// On globalThis, not module scope: this runtime is inlined into every route
+// bundle, and in a shared site context each route install evaluates its own
+// copy. One map per context lets any copy's markRenderUncacheable (the global
+// one points at the last-installed copy) find the render of any route.
+const __varyByScope: WeakMap<object, VaryState> =
+  ((globalThis as any).__bextVaryByScope ??= new WeakMap<object, VaryState>());
+function __currentScope(): object | null {
+  try {
+    const s = (globalThis as any).__bextCurrentRequestScope?.();
+    return s && (typeof s === "object" || typeof s === "function") ? s : null;
+  } catch { return null; }
+}
+/** Mark the current render as not shareable (e.g. it rendered fallback content
+ *  after a failed load). Returns false outside a tracked render. */
+export function markRenderUncacheable(): boolean {
+  const scope = __currentScope();
+  const v = scope ? __varyByScope.get(scope) : undefined;
+  if (!v) return false;
+  v.all = true;
+  return true;
+}
+(globalThis as any).__bextMarkRenderUncacheable = markRenderUncacheable;
 
 /** Auto loader cache — anonymous-GET read-through for route loaders.
  *
@@ -1149,29 +1228,34 @@ function __varyMarkAll(): void {
  *  rebuild the purged page from pre-purge data and ISR would keep it. */
 const AUTO_LOADER_TTL_MS_DEFAULT = 15_000;
 
-/** Read the host's monotonic clock without making timing instrumentation
- *  itself affect render-purity classification. The Performance API is
- *  deliberately purity-tracked for application calls; preserve and restore
- *  the flag around this internal measurement. The render-generation check
- *  still rejects every interleaved render, so restoring the flag is safe. */
+/** Read the host's monotonic clock for loader timing telemetry. */
 function __loaderNow(): number {
   const g = globalThis as any;
-  const impure = g.__bextImpure;
-  const now = typeof g.performance?.now === "function"
+  return typeof g.performance?.now === "function"
     ? g.performance.now()
     : Date.now();
-  g.__bextImpure = impure;
-  return now;
 }
 
-/** Wall-clock ms for purge-race checks, read without tripping render-purity
- *  tracking (same save/restore as `__loaderNow`). */
+/** Wall-clock ms for purge-race checks. */
 function __wallNow(): number {
+  return Date.now();
+}
+
+/** Drain per-render cache tags collected by the V8 host bridge (`__bextCacheTag`,
+ *  `MasterDataTier` reads, and route `export const tags`). */
+function __takeCollectedRenderTags(): string[] {
   const g = globalThis as any;
-  const impure = g.__bextImpure;
-  const now = Date.now();
-  g.__bextImpure = impure;
-  return now;
+  if (typeof g.__bextTakeRenderTags !== "function") return [];
+  try {
+    const raw = g.__bextTakeRenderTags();
+    if (typeof raw === "string" && raw.length > 2) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((t): t is string => typeof t === "string" && t.length > 0);
+      }
+    }
+  } catch { /* best-effort */ }
+  return [];
 }
 
 /** The site this render belongs to, read synchronously: the store below runs
@@ -1180,7 +1264,9 @@ function __wallNow(): number {
  *  and no purge of the site would reach. */
 function __bextSiteId(): string {
   try {
-    return (globalThis as any).process?.env?.__BEXT_SITE ?? "";
+    const g = globalThis as any;
+    const fromEnv = typeof g.__env === "function" ? g.__env("__BEXT_SITE") : undefined;
+    return fromEnv || g.process?.env?.__BEXT_SITE || "";
   } catch {
     return "";
   }
@@ -1219,7 +1305,7 @@ function __autoLoaderKey(
   envelope: RouteEnvelope,
   method: string,
   loader: unknown,
-): [number, number] | null {
+): { hi: number; lo: number; keyStr: string } | null {
   const g = globalThis as any;
   if (method !== "GET") return null;
   if (g.__bextAutoLoaderCache === false) return null;
@@ -1227,7 +1313,10 @@ function __autoLoaderKey(
   if (loader && (loader as any).__bextCachedLoader) return null;
   const hdrs = envelope.request?.headers ?? {};
   for (const k in hdrs) {
-    if (k.toLowerCase() === "cookie" && hdrs[k]) return null;
+    const lk = k.toLowerCase();
+    if ((lk === "cookie" || lk === "authorization" || lk === "proxy-authorization") && hdrs[k]) {
+      return null;
+    }
   }
   try {
     const u = new URL(envelope.request?.url ?? "");
@@ -1237,16 +1326,23 @@ function __autoLoaderKey(
     const p = envelope.params ?? {};
     const pp = Object.keys(p).sort().map((k) => [k, p[k]]);
     const keyStr = "alc:" + JSON.stringify([u.host, u.pathname, pp, sp]);
-    return [__alcHash32(keyStr, 0x811c9dc5), __alcHash32(keyStr, 0x9e3779b9)];
+    return { hi: __alcHash32(keyStr, 0x811c9dc5), lo: __alcHash32(keyStr, 0x9e3779b9), keyStr };
   } catch {
     return null;
   }
 }
 
-function __autoLoaderGet(key: [number, number], site: string): unknown | undefined {
+const ALC_ENVELOPE = "__bextAlc";
+
+function __autoLoaderGet(key: { hi: number; lo: number; keyStr: string }, site: string): unknown | undefined {
   try {
-    const cached = (globalThis as any).__bextCacheGet(key[0], key[1], site);
-    if (cached != null) return JSON.parse(cached);
+    const cached = (globalThis as any).__bextCacheGet(key.hi, key.lo, site);
+    if (cached != null) {
+      const parsed = JSON.parse(cached) as { [ALC_ENVELOPE]?: number; k?: unknown; v?: unknown } | null;
+      if (parsed && parsed[ALC_ENVELOPE] === 1 && parsed.k === key.keyStr) {
+        return parsed.v;
+      }
+    }
   } catch { /* miss / corrupt entry */ }
   return undefined;
 }
@@ -1288,7 +1384,7 @@ export function __alcJsonSafe(value: unknown, depth = 0): boolean {
   }
 }
 
-function __autoLoaderSet(key: [number, number], value: unknown, tags: string[], startedAt: number, site: string): void {
+function __autoLoaderSet(key: { hi: number; lo: number; keyStr: string }, value: unknown, tags: string[], startedAt: number, site: string): void {
   if (!__alcJsonSafe(value)) return;
   try {
     const g = globalThis as any;
@@ -1296,13 +1392,21 @@ function __autoLoaderSet(key: [number, number], value: unknown, tags: string[], 
       ? g.__bextAutoLoaderCacheTtlMs
       : AUTO_LOADER_TTL_MS_DEFAULT;
     if (ttl <= 0) return;
-    g.__bextCacheSet(key[0], key[1], JSON.stringify(value), ttl, JSON.stringify(tags), startedAt, site);
+    g.__bextCacheSet(
+      key.hi,
+      key.lo,
+      JSON.stringify({ [ALC_ENVELOPE]: 1, k: key.keyStr, v: value }),
+      ttl,
+      JSON.stringify(tags),
+      startedAt,
+      site,
+    );
   } catch { /* best-effort */ }
 }
 
 /** Wrap a `Request` so `.headers` reads are recorded. Methods are bound to
  *  the real target (Proxy receivers fail Web-API brand checks otherwise). */
-function trackRequest(req: Request): Request {
+function trackRequest(req: Request, vary: VaryState | null): Request {
   const h = req.headers;
   const trackedHeaders = new Proxy(h, {
     get(t, p) {
@@ -1310,7 +1414,7 @@ function trackRequest(req: Request): Request {
       if (typeof v === "function") {
         if (p === "get" || p === "has") {
           return (name: string, ...rest: unknown[]) => {
-            __varyRecord(name);
+            if (vary) vary.names.add(String(name).toLowerCase());
             return v.call(t, name, ...rest);
           };
         }
@@ -1319,7 +1423,7 @@ function trackRequest(req: Request): Request {
           p === "values" || p === Symbol.iterator || p === "getSetCookie"
         ) {
           return (...a: unknown[]) => {
-            __varyMarkAll();
+            if (vary) vary.all = true;
             return v.apply(t, a);
           };
         }
@@ -1344,12 +1448,31 @@ function trackRequest(req: Request): Request {
 function buildRequest(envelope: RouteEnvelope): Request {
   const { url, method, headers, body } = envelope.request;
   const m = (method || "GET").toUpperCase();
-  const hdrs = new Headers(headers || {});
+  // Pass the plain header map directly — `new Request` constructs its own
+  // `Headers` copy internally, so wrapping in `new Headers(...)` here built
+  // and immediately threw away an extra Headers instance on every request.
+  const hdrs = headers || {};
   const init: RequestInit =
     body != null && m !== "GET" && m !== "HEAD"
       ? { method: m, headers: hdrs, body }
       : { method: m, headers: hdrs };
-  return trackRequest(new Request(url, init));
+  return trackRequest(new Request(url, init), __varyOf(envelope));
+}
+
+function requestForCall(envelope: RouteEnvelope, fn: unknown, requestSafe: boolean): Request {
+  // The compiler proves that this function cannot read/reflect/escape the
+  // Request argument. Unknown consumers retain the full existing path.
+  // Invalid/credential-bearing URLs keep Request's validation behavior.
+  if (requestSafe && requestIsUnused(fn)) return undefined as unknown as Request;
+  return buildRequest(envelope);
+}
+
+function layoutsNeedRequest(args: RunRouteArgs): boolean {
+  if (args.templateComponent && !requestIsUnused(args.templateComponent, "layout")) return true;
+  if (args.loadingComponent && !requestIsUnused(args.loadingComponent)) return true;
+  if (args.errorBoundary && !requestIsUnused(args.errorBoundary)) return true;
+  for (const layout of args.layouts) if (!requestIsUnused(layout, "layout")) return true;
+  return false;
 }
 
 /** Walk a Response into a serializable shape. Used when loader/action
@@ -1545,6 +1668,24 @@ function responseIsHtml(headers: Array<[string, string]> | undefined): boolean {
   return false;
 }
 
+// 1-slot memo for the rewritten island loader script (constant per server build).
+let __lastRawIslandLoaderHtml: string | undefined;
+let __lastIslandLoaderHtml: string | undefined;
+
+function prepareIslandLoaderHtml(raw: string | undefined): string | undefined {
+  if (!raw) return raw;
+  if (raw === __lastRawIslandLoaderHtml) return __lastIslandLoaderHtml;
+  const prepared = raw.includes("<script>")
+    ? raw
+        .replaceAll("document.addEventListener(", "__bextListen(")
+        .replace("<script>", `<script data-bext-island-loader>${ISLAND_LOADER_DISPOSE_PREFIX}`)
+        .replace("</script>", `${ISLAND_LOADER_DISPOSE_SUFFIX}</script>`)
+    : raw;
+  __lastRawIslandLoaderHtml = raw;
+  __lastIslandLoaderHtml = prepared;
+  return prepared;
+}
+
 /** Run a PRISM route end-to-end. */
 export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
   const {
@@ -1568,28 +1709,29 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
     slots,
     dynamic,
     revalidate,
+    tags: routeTags,
   } = args;
+  // RUN-02: reset per-render tag collector and seed any route-level `export const tags`.
+  const __tagHost = globalThis as any;
+  if (typeof __tagHost.__bextResetRenderTags === "function") {
+    __tagHost.__bextResetRenderTags();
+  }
+  if (Array.isArray(routeTags) && routeTags.length > 0 && typeof __tagHost.__bextCacheTag === "function") {
+    __tagHost.__bextCacheTag(routeTags);
+  }
   // Client navigation must replay the bootstrap outside <main>, while
   // persistent layout scripts run only once.
-  const islandLoaderHtml = rawIslandLoaderHtml?.includes("<script>") ? rawIslandLoaderHtml.replace("<script>", "<script data-bext-island-loader>")
-    // The native bootstrap's lazy listeners close over a per-run script cache.
-    // Dispose them before replay so they cannot intercept a later island with
-    // the same component name and mistake its old bundle for a fresh mount.
-    .replaceAll("document.addEventListener(", "__bextListen(")
-    .replace("<script data-bext-island-loader>", `<script data-bext-island-loader>(function(){
-      if(window.__bextDisposeIslandLoader)window.__bextDisposeIslandLoader();
-      var listeners=[];
-      function __bextListen(type,handler,options){document.addEventListener(type,handler,options);listeners.push([type,handler,options]);}
-      window.__bextDisposeIslandLoader=function(){listeners.forEach(function(l){document.removeEventListener(l[0],l[1],l[2]);});listeners=[];};
-    `).replace("</script>", "})();</script>") : rawIslandLoaderHtml;
+  // Listener-disposal helper bundled from `./runtime-assets/island-loader-dispose.client.ts`.
+  const islandLoaderHtml = prepareIslandLoaderHtml(rawIslandLoaderHtml);
   // Scrub the reserved \x01 sentinel from all untrusted input before anything
   // reads it — closes the sentinel-forgery XSS path (see sanitizeEnvelope).
   sanitizeEnvelope(envelope);
   // Fresh vary-set for this render (see trackRequest). A route with no
   // loader/action never touches request headers → empty set → the
   // dispatcher can drop ALL headers from its cache key.
-  __varyHdrs = new Set();
-  __varyAll = false;
+  const __vary: VaryState = { names: new Set(), all: false };
+  (envelope as any).__bextVary = __vary;
+  { const __scope = __currentScope(); if (__scope) __varyByScope.set(__scope, __vary); }
   const params = envelope.params ?? {};
   const searchParams = envelope.searchParams ?? {};
   const method = String(envelope.request?.method ?? "GET").toUpperCase();
@@ -1598,12 +1740,18 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
   // render locale-correct chrome + <html lang> server-side. Best-effort.
   const _route = routeOfEnvelope(envelope);
   const _routePathname = _route.pathname;
+  // Unusual/forbidden methods retain the original Web Request validation.
+  const _requestPlanSafe = _route.requestSafe && (method === "GET" || method === "HEAD"
+    || method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE" || method === "OPTIONS");
   // Layouts may opt into shell-only navigation. Header access uses the same
   // tracked Request as loaders, so response caches retain the required Vary.
-  const layoutProps = { route: { pathname: _routePathname, host: _route.host }, request: envelope.request?.url ? buildRequest(envelope) : undefined };
+  const layoutProps = { route: { pathname: _routePathname, host: _route.host },
+    request: envelope.request?.url && (!_requestPlanSafe || layoutsNeedRequest(args)) ? buildRequest(envelope) : undefined };
 
   let actionData: unknown = undefined;
   let data: unknown = undefined;
+  let pageParams: unknown = params;
+  let pageSearchParams: unknown = searchParams;
   // Wall-time spent in the route loader — the dominant per-request I/O
   // (trpc / fetch / db). Reported in the result envelope so the Rust dispatcher
   // can split Server-Timing `loader;dur` out of `render;dur`, which otherwise
@@ -1616,7 +1764,7 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
   // host and become 5xx — unless a co-located error.tsx is present,
   // in which case we render it as the body.
   if (action && BODY_BEARING.has(method)) {
-    const request = buildRequest(envelope);
+    const request = requestForCall(envelope, action, _requestPlanSafe);
     let result: unknown;
     try {
       result = await action({ request, params });
@@ -1638,7 +1786,7 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
   // Loader runs on every method, after a successful action. Same
   // Response semantics as the action.
   if (loader) {
-    const request = buildRequest(envelope);
+    const request = requestForCall(envelope, loader, _requestPlanSafe);
     let result: unknown;
     const __lt0 = __loaderNow();
     const __alcStartedAt = __wallNow();
@@ -1655,15 +1803,37 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
     if (__alcKey) {
       const hit = __autoLoaderGet(__alcKey, __alcSite);
       if (hit !== undefined && hit !== null) {
-        result = hit;
-        __alcServed = true;
+        const parseInputs = (loader as { __bextParseInputs?: (p: Record<string, string>, sp: Record<string, string | string[]>) => Promise<{ ok: true; params: unknown; searchParams: unknown } | { ok: false }> }).__bextParseInputs;
+        if (typeof parseInputs === "function") {
+          const parsed = await parseInputs(params, searchParams);
+          if (parsed.ok) {
+            pageParams = parsed.params;
+            pageSearchParams = parsed.searchParams;
+            result = hit;
+            __alcServed = true;
+          }
+        } else {
+          result = hit;
+          __alcServed = true;
+        }
       }
     }
     if (!__alcServed) {
-      const __preVary = __varyHdrs ? new Set(__varyHdrs) : null;
-      const __preVaryAll = __varyAll;
+      const __preVary = new Set(__vary.names);
+      const __preVaryAll = __vary.all;
       try {
-        result = await loader({ request, params });
+        const isDefinedLoader = Boolean((loader as { __bextDefineLoader?: boolean }).__bextDefineLoader);
+        result = isDefinedLoader
+          ? await (loader as (args: Record<string, unknown>) => unknown)({
+              request,
+              params,
+              searchParams,
+              __bextOnParsed: (p: unknown, sp: unknown) => {
+                pageParams = p;
+                pageSearchParams = sp;
+              },
+            })
+          : await loader({ request, params });
       } catch (e: unknown) {
         __loaderMs = __loaderNow() - __lt0;
         if (e instanceof Response) {
@@ -1679,12 +1849,11 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
       // `readSession`-style cookie read on a COOKIE-LESS request (the only
       // kind `__autoLoaderKey` admits) returned nothing, so the result is
       // exactly the anonymous variant every eligible request would get.
-      // Any OTHER header read (locale, UA) blocks the store. Interleaved
-      // renders can only ADD names — over-counting skips the store, the
-      // safe direction.
-      let __alcSafe = __alcKey != null && !__varyAll && !__preVaryAll && __preVary != null && __varyHdrs != null;
-      if (__alcSafe && __varyHdrs && __preVary) {
-        for (const n of __varyHdrs) {
+      // Any OTHER header read (locale, UA) blocks the store. The vary set is
+      // per render, so concurrent renders cannot erase or exempt names here.
+      let __alcSafe = __alcKey != null && !__vary.all && !__preVaryAll;
+      if (__alcSafe) {
+        for (const n of __vary.names) {
           if (n !== "cookie" && !__preVary.has(n)) { __alcSafe = false; break; }
         }
       }
@@ -1732,7 +1901,7 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
   // Page props are intentionally narrower than the envelope — the page
   // never sees `request` (transport detail). Loader / action read it
   // when they need to.
-  const pageProps: any = { params, searchParams };
+  const pageProps: any = { params: pageParams, searchParams: pageSearchParams };
   if (data !== undefined) pageProps.data = data;
   if (actionData !== undefined) pageProps.actionData = actionData;
 
@@ -1953,11 +2122,13 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
         }
       }
     } catch (e: unknown) {
-      // Render-time error past the loader. If a co-located error.tsx
+      // Render-time error past the loader. Mark vary="*" so an error/partial
+      // stream is never cached as a valid document. If a co-located error.tsx
       // exists, drop the partial chunk buffer and emit the error
       // fallback instead. Otherwise rethrow so the host emits 5xx.
       // A held-back partial head is dropped with it: the error render
       // brings its own document.
+      __vary.all = true;
       headBuffer = "";
       headWindow = true;
       if (errorBoundary) {
@@ -2006,13 +2177,22 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
     // sink. The host returns a streaming response; this RouteResult
     // exists only so loader/action Response short-circuits below this
     // point can still surface a kind:"response" envelope.
-    return { kind: "html", body: "", hasIslands };
+    const __streamResult: RouteResult = { kind: "html", body: "", hasIslands };
+    if (__loaderMs > 0) (__streamResult as any).__loaderMs = __loaderMs;
+    const __streamTags = __takeCollectedRenderTags();
+    if (__streamTags.length > 0) (__streamResult as any).__cacheTags = __streamTags;
+    (__streamResult as any).__varyHdrs =
+      __vary.all || __vary.names.size > VARY_MAX_NAMES
+        ? "*"
+        : Array.from(__vary.names).sort();
+    return __streamResult;
   }
 
   // Buffered path (default). Drains renderToStream into a string,
   // injects SUSPENSE_CLIENT_RUNTIME, returns. The dispatcher emits a
   // fixed-length response.
   let html = "";
+  let hadAsyncStream = false;
   try {
     // Sync fast path (the common brochure/marketing/WP-replacement page): when
     // the whole tree renders synchronously, `renderTree` returns the finished
@@ -2025,41 +2205,40 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
     if ("html" in r) {
       html = r.html;
     } else {
+      hadAsyncStream = true;
       for await (const chunk of r.stream) html += chunk;
     }
   } catch (e: unknown) {
-    if (errorBoundary) {
-      const errorPage: Page = (props: any) =>
-        errorBoundary({ error: props.error, reset: () => {}, ...layoutProps });
-      const errProps: any = { ...pageProps, error: e instanceof Error ? e : new Error(String(e)) };
-      html = await collectRender(
-        () => composeTree(errorPage, layouts, errProps, templateComponent, undefined, undefined, layoutProps),
-        errProps,
-      );
-    } else {
-      throw e;
+    __vary.all = true;
+    if (e instanceof Response) {
+      return await renderResponseFallback(e, args);
     }
+    if (isThrownBextResponse(e)) {
+      return await renderResponseFallback(bextResponseToResponse(e), args);
+    }
+    if (errorBoundary) {
+      return await renderErrorBoundary(e, args);
+    }
+    throw e;
   }
 
   const hasIslands = html.indexOf("<bext-island") >= 0;
 
   // Move post-shell suspense reveals (`<template data-suspense-real>` +
   // `<script>__bextSuspense.swap(N)</script>`) from after `</html>`
-  // into the body, before `</body></html>`. Browsers' HTML5 parsers
-  // enter "after after body" mode once `</html>` is seen and stop
-  // running scripts in the normal "in body" insertion mode; reveals
-  // emitted there can fail to swap their placeholders. The fix
-  // matches what the streaming sink does on the wire — same protocol,
-  // just applied post-hoc on the buffered string.
-  const bodyClose = closingTagAt(html, "body", true);
-  if (bodyClose >= 0) {
-    const tail = html.slice(bodyClose); // </body>...</html>...templates+swaps...
-    const htmlClose = closingTagAt(tail, "html");
-    if (htmlClose >= 0) {
-      const closeTags = tail.slice(0, htmlClose + "</html>".length);
-      const afterHtml = tail.slice(htmlClose + "</html>".length);
-      if (afterHtml.length > 0) {
-        html = html.slice(0, bodyClose) + afterHtml + closeTags;
+  // into the body, before `</body></html>`. Only possible when the async
+  // stream path ran and emitted a suspense reveal; sync pages skip this scan.
+  if (hadAsyncStream && html.indexOf("data-suspense-real") >= 0) {
+    const bodyClose = closingTagAt(html, "body", true);
+    if (bodyClose >= 0) {
+      const tail = html.slice(bodyClose); // </body>...</html>...templates+swaps...
+      const htmlClose = closingTagAt(tail, "html");
+      if (htmlClose >= 0) {
+        const closeTags = tail.slice(0, htmlClose + "</html>".length);
+        const afterHtml = tail.slice(htmlClose + "</html>".length);
+        if (afterHtml.length > 0) {
+          html = html.slice(0, bodyClose) + afterHtml + closeTags;
+        }
       }
     }
   }
@@ -2083,15 +2262,15 @@ export async function runRoute(args: RunRouteArgs): Promise<RouteResult> {
 
   const __result: RouteResult = { kind: "html", body: prependDoctype(html), hasIslands };
   if (__loaderMs > 0) (__result as any).__loaderMs = __loaderMs;
+  const __collectedTags = __takeCollectedRenderTags();
+  if (__collectedTags.length > 0) (__result as any).__cacheTags = __collectedTags;
   // Report the header vary-set (see trackRequest). `"*"` = full-map access
   // observed (or an implausibly wide set) → dispatcher keeps the legacy
   // all-headers key. A sorted list keeps the envelope deterministic.
-  if (__varyHdrs) {
-    (__result as any).__varyHdrs =
-      __varyAll || __varyHdrs.size > VARY_MAX_NAMES
-        ? "*"
-        : Array.from(__varyHdrs).sort();
-  }
+  (__result as any).__varyHdrs =
+    __vary.all || __vary.names.size > VARY_MAX_NAMES
+      ? "*"
+      : Array.from(__vary.names).sort();
   return __result;
 }
 
@@ -2215,8 +2394,12 @@ export function encodeResult(r: RouteResult): string {
   let body: string;
   let htmlDocResponse = false;
   if (r.kind === "response") {
-    envelope = { kind: "response", status: r.status, headers: r.headers };
-    if (r.body_encoding) envelope.body_encoding = r.body_encoding;
+    envelope = {
+      kind: "response",
+      status: r.status,
+      headers: r.headers,
+      body_encoding: r.body_encoding || undefined,
+    };
     body = r.body;
     // Every full HTML document PRISM emits starts with `<!DOCTYPE html>`:
     // the not-found / error.tsx renders AND a loader/action-returned HTML
@@ -2225,21 +2408,23 @@ export function encodeResult(r: RouteResult): string {
     // (Applied below, once a branded body has been coerced to its string.)
     htmlDocResponse = !r.body_encoding && responseIsHtml(r.headers);
   } else {
-    envelope = { kind: "html", hasIslands: r.hasIslands };
-    // Auto render-result cache: the __bextPrismRender wrapper sets __bextPure
-    // when this render touched no time/randomness/external state and didn't
-    // interleave with another render. Only emit when true (absence ⇒ not
-    // cacheable). The master reads this off the decoded envelope.
-    if ((r as any).__bextPure === true) envelope.pure = true;
+    // Explicit document -> tag dependencies accumulated during render (RUN-02).
+    const __ct = (r as any).__cacheTags;
     // Loader wall-time (ms) → lets the Rust dispatcher split `loader;dur` out of
     // `render;dur` in Server-Timing. Absent/0 ⇒ no loader (or instant); the
     // dispatcher then keeps the legacy combined `render;dur`.
     const __lm = (r as any).__loaderMs;
-    if (typeof __lm === "number" && __lm > 0) envelope.loaderMs = __lm;
     // Header vary-set for the master's render-result cache key projection —
     // `["cookie", ...]` (names the render read) or `"*"` (vary on all).
     const __vh = (r as any).__varyHdrs;
-    if (__vh) envelope.varyHdrs = __vh;
+    // Single literal shape keeps V8 monomorphic; JSON.stringify omits `undefined`.
+    envelope = {
+      kind: "html",
+      hasIslands: r.hasIslands,
+      tags: Array.isArray(__ct) && __ct.length > 0 ? __ct : undefined,
+      loaderMs: typeof __lm === "number" && __lm > 0 ? __lm : undefined,
+      varyHdrs: __vh || undefined,
+    };
     body = r.body;
   }
   // ZEROSTRIP: no sentinel scan. Safe-HTML is carried by the out-of-band

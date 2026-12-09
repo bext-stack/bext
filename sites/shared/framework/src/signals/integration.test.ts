@@ -44,7 +44,7 @@ function SignalCounter(props: { initial?: number }) {
 
 describe("signal counter end-to-end", () => {
   test("server-renders correct initial state with markers", () => {
-    const html = signalsIsland("SignalCounter", SignalCounter, { initial: 5 });
+    const html = String(signalsIsland("SignalCounter", SignalCounter, { initial: 5 }));
     expect(html).toContain('data-component="SignalCounter"');
     expect(html).toContain('data-runtime="signals"');
     // 4 reactive text bindings: count, doubled in <p>; per-button has none.

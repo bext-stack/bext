@@ -25,9 +25,9 @@
 // (multi-signal `a.value + b.value`, `items.value.length`, conditionals) and
 // `computed()` resume reactively, not just single-signal reads.
 
-import { signal, computed, effect, type Signal } from "./core";
-import { createRenderContext, setRenderContext, getRenderContext } from "./jsx";
-import type { Renderable } from "../jsx";
+import { signal, computed, effect, type Signal } from "../../src/signals/core";
+import { createRenderContext, setRenderContext, getRenderContext } from "../../src/signals/jsx";
+import type { Renderable } from "../../src/jsx";
 
 // ── render-time helpers (inserted by the compiler) ──────────────────────
 

@@ -22,6 +22,7 @@
  */
 
 import type { BextRequest, BextResponse, RouteContext, AuthUser } from "./types";
+import { firstMatch, specificityCmp } from "./prism-match";
 
 // ─── Route Types ────────────────────────────────────────────────────────────
 
@@ -59,6 +60,7 @@ type Segment =
 
 export class Router {
   private routes: Route[] = [];
+  private sorted = true;
   private rootLayout: LayoutComponent | null = null;
 
   /** Register the root layout (wraps all pages). */
@@ -76,6 +78,7 @@ export class Router {
       layouts: this.rootLayout ? [this.rootLayout, ...layouts] : layouts,
       isApi: false,
     });
+    this.sorted = false;
     return this;
   }
 
@@ -88,38 +91,42 @@ export class Router {
       layouts: [],
       isApi: true,
     });
+    this.sorted = false;
     return this;
   }
 
   /** Match a request path and return the response. */
   handle(ctx: RouteContext): BextResponse | null {
-    for (const route of this.routes) {
-      const params = matchRoute(route.segments, ctx.path);
-      if (params === null) continue;
+    if (!this.sorted) {
+      this.routes.sort((a, b) => specificityCmp(a.pattern, b.pattern));
+      this.sorted = true;
+    }
+    const matched = firstMatch(ctx.path, this.routes, (r) => r.pattern);
+    if (!matched) return null;
+    const { route, params } = matched;
 
-      // Populate params on context
-      const routeCtx: RouteContext = { ...ctx, params };
+    // Populate params on context
+    const routeCtx: RouteContext = { ...ctx, params };
 
-      // API route — call handler directly
-      if (route.isApi && route.handler) {
-        return route.handler(routeCtx);
+    // API route — call handler directly
+    if (route.isApi && route.handler) {
+      return route.handler(routeCtx);
+    }
+
+    // Page route — render with layout composition
+    if (route.page) {
+      let content = route.page(routeCtx);
+
+      // Wrap in layouts (innermost to outermost)
+      for (let i = route.layouts.length - 1; i >= 0; i--) {
+        content = route.layouts[i]({ children: content, ctx: routeCtx });
       }
 
-      // Page route — render with layout composition
-      if (route.page) {
-        let content = route.page(routeCtx);
-
-        // Wrap in layouts (innermost to outermost)
-        for (let i = route.layouts.length - 1; i >= 0; i--) {
-          content = route.layouts[i]({ children: content, ctx: routeCtx });
-        }
-
-        return {
-          status: 200,
-          headers: [["content-type", "text/html; charset=utf-8"]],
-          body: content,
-        };
-      }
+      return {
+        status: 200,
+        headers: [["content-type", "text/html; charset=utf-8"]],
+        body: content,
+      };
     }
 
     return null;

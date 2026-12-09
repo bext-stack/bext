@@ -1,5 +1,6 @@
 // Typed access to bext's native IO bridge globals.
-// These are registered by Rust's JSC bridge (bridge.rs) before bundle evaluation.
+// These are registered by Rust's V8 bridge (`crates/bext-v8/src/bridge.rs`).
+/// <reference path="./v8-globals.d.ts" />
 
 declare global {
   /** Read a file's contents as a UTF-8 string. */
@@ -30,6 +31,25 @@ declare global {
   ): string;
   /** Public URL for a key on the configured object store, or null. */
   function __storagePublicUrl(key: string): string | null;
+  /** RUN-06: Direct in-process / master-RPC Postgres SDK fast path.
+   *  Returns a JSON envelope `{ ok, status, body }` (or a Promise thereof),
+   *  or `null` when unavailable (caller falls back to HTTP). */
+  function __bextSdkPg(
+    op: string,
+    bodyJson: string,
+    appId?: string,
+    binary?: boolean,
+  ): string | Promise<string> | null;
+  /** RUN-06: Direct in-process / master-RPC Storage SDK fast path.
+   *  Returns a JSON envelope `{ ok, status, contentType, headers, bodyBase64 }`
+   *  (or a Promise thereof), or `null` when unavailable. */
+  function __bextSdkStorage(
+    op: string,
+    key: string,
+    bodyBase64?: string | null,
+    optsJson?: string | null,
+    appId?: string | null,
+  ): string | Promise<string> | null;
   /** Declarative streaming HTML rewrite (lol-html). Returns rewritten HTML. */
   function __htmlRewrite(html: string, rulesJson: string): string;
 }

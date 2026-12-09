@@ -132,6 +132,43 @@ function bindParams(params: unknown[]): string[] {
   );
 }
 
+export interface KvQuerySpec {
+  key: string;
+  arrayField?: string;
+  equals?: Record<string, unknown>;
+  in?: Record<string, unknown[]>;
+  search?: { fields: string[]; q: string };
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  limit?: number;
+  offset?: number;
+  fields?: string[];
+}
+
+export interface KvQueryResult<T = unknown> {
+  found: boolean;
+  total: number;
+  items: T[];
+  meta?: Record<string, unknown>;
+  version?: number;
+}
+
+export interface KvPatchItemSpec {
+  key: string;
+  arrayField?: string;
+  idField?: string;
+  id: string | number;
+  op: "merge" | "replace" | "upsert" | "delete";
+  item?: Record<string, unknown>;
+}
+
+export interface KvPatchItemResult<T = unknown> {
+  ok: boolean;
+  changed: boolean;
+  item?: T | null;
+  version?: number;
+}
+
 export interface BextSdk {
   appId: string;
   kv: {
@@ -139,6 +176,10 @@ export interface BextSdk {
     set(key: string, value: unknown, ttlSecs?: number): Promise<void>;
     delete(key: string): Promise<boolean>;
     list(prefix?: string, limit?: number): Promise<string[]>;
+    /** Server-side filtered/sorted/projected query over JSON collections (avoids shipping multi-MB payloads across V8). */
+    query<T = unknown>(spec: KvQuerySpec): Promise<KvQueryResult<T>>;
+    /** Atomic server-side CAS item patch inside a JSON collection. */
+    patchItem<T = unknown>(spec: KvPatchItemSpec): Promise<KvPatchItemResult<T>>;
   };
   db: {
     all<T = any>(sql: string, params?: unknown[]): Promise<T[]>;
@@ -153,6 +194,15 @@ export interface BextSdk {
   };
   realtime: {
     publish(topic: string, data: unknown): Promise<boolean>;
+    /**
+     * Signed subscribe token for `topics` (the app's own `app/<id>/` topics
+     * and exact legacy names under a root it owns), to hand to its page:
+     * `/__bext/events?topics=<t>&token=<token>`. The hub refuses anonymous
+     * subscribers when the operator enforces it (BEXT_HUB_ANONYMOUS=none) and
+     * always for `app/` topics. Returns "" on failure (the page then falls
+     * back to its refresh poll).
+     */
+    subscribeToken(topics: string[], ttlSecs?: number): Promise<string>;
   };
   email: {
     send(msg: {
@@ -165,6 +215,27 @@ export interface BextSdk {
   secrets: {
     get(key: string): Promise<string | null>;
   };
+}
+
+/**
+ * Mint a hub subscribe token for `topics` as `appId` (see
+ * `BextSdk.realtime.subscribeToken`). Short timeout, never throws: "" when
+ * the server refuses or is unreachable. Pass the token to the page, which
+ * appends `&token=` to its `/__bext/events` URL.
+ */
+export async function realtimeSubscribeToken(
+  appId: string,
+  topics: string[],
+  opts: SdkOptions & { ttlSecs?: number } = {},
+): Promise<string> {
+  const list = topics.filter((t) => typeof t === "string" && t.length > 0);
+  if (list.length === 0) return "";
+  try {
+    const r = await post(opts.base ?? DEFAULT_BASE, appId, "/realtime/token", { topics: list, ttl_secs: opts.ttlSecs }, opts.timeoutMs ?? 1500);
+    return typeof r?.token === "string" ? r.token : "";
+  } catch {
+    return "";
+  }
 }
 
 /** Build an app-scoped SDK client. */
@@ -192,6 +263,25 @@ export function createSdk(appId: string, opts: SdkOptions = {}): BextSdk {
       async list(prefix?: string, limit = 100): Promise<string[]> {
         const r = await P("/kv/list", { prefix: prefix ?? "", limit });
         return Array.isArray(r.keys) ? r.keys : [];
+      },
+      async query<T = unknown>(spec: KvQuerySpec): Promise<KvQueryResult<T>> {
+        const r = await P("/kv/query", spec);
+        return {
+          found: !!r.found,
+          total: typeof r.total === "number" ? r.total : 0,
+          items: Array.isArray(r.items) ? (r.items as T[]) : [],
+          meta: r.meta,
+          version: typeof r.version === "number" ? r.version : undefined,
+        };
+      },
+      async patchItem<T = unknown>(spec: KvPatchItemSpec): Promise<KvPatchItemResult<T>> {
+        const r = await P("/kv/patch-item", spec);
+        return {
+          ok: r.ok !== false,
+          changed: !!r.changed,
+          item: r.item as T | null | undefined,
+          version: typeof r.version === "number" ? r.version : undefined,
+        };
       },
     },
     db: {
@@ -236,6 +326,16 @@ export function createSdk(appId: string, opts: SdkOptions = {}): BextSdk {
           return !!r.ok || !!r.published;
         } catch {
           return false;
+        }
+      },
+      async subscribeToken(topics: string[], ttlSecs?: number): Promise<string> {
+        const list = topics.filter((t) => typeof t === "string" && t.length > 0);
+        if (list.length === 0) return "";
+        try {
+          const r = await P("/realtime/token", { topics: list, ttl_secs: ttlSecs });
+          return typeof r.token === "string" ? r.token : "";
+        } catch {
+          return "";
         }
       },
     },

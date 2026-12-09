@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { MANIFEST_ISLAND_LOADER_FN } from "./runtime-assets/generated/manifest";
 
 interface StandaloneEntryOptions {
   appDir: string;
@@ -38,7 +39,11 @@ export function createStandaloneEntry(options: StandaloneEntryOptions): string {
   const apiRoutes = options.apiRoutes.map(route => `{path:${JSON.stringify(route.routePath)},handler:${moduleFor(route.filePath)}}`);
   const middlewarePath = join(options.appDir, "middleware.ts");
   const middleware = existsSync(middlewarePath) ? `${moduleFor(middlewarePath)}.default` : "undefined";
-  const loader = `<script type="module">const rm=${JSON.stringify(options.islandManifest)},sm=${JSON.stringify(options.signalIslandManifest)};document.querySelectorAll('bext-island[data-component]').forEach(el=>{const map=el.dataset.runtime==='signals'?sm:rm;const url=map[el.dataset.component];if(url)import(url).then(m=>m.mount?.());});</script>`;
+  const loaderCfg = JSON.stringify({
+    rm: options.islandManifest,
+    sm: options.signalIslandManifest,
+  }).replace(/</g, "\\u003c");
+  const loader = `<script type="module">${MANIFEST_ISLAND_LOADER_FN}(${loaderCfg});</script>`;
   return `${imports.join("\n")}
 export const fetch = createStandaloneFetch({pages:[${pages}],apiRoutes:[${apiRoutes}],middleware:${middleware},islandLoaderHtml:${JSON.stringify(loader)}});
 export default { fetch };

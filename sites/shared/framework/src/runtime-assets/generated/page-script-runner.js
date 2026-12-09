@@ -1,0 +1,1 @@
+(()=>{"use strict";function i(n,e){if(window.__bextPage){window.__bextPage.run(n,e);return}n(window,window,window,document,fetch,setTimeout,setInterval,clearTimeout,clearInterval,window.requestAnimationFrame.bind(window),window.cancelAnimationFrame.bind(window),window.MutationObserver,window.IntersectionObserver,location)};return i})()

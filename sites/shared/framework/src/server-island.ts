@@ -15,6 +15,7 @@
 // the fragment is just another PRISM route.
 
 import { safe, SafeHtml } from "./jsx";
+import { SERVER_ISLAND_RUNTIME_JS } from "./runtime-assets/generated/manifest";
 
 export interface ServerIslandProps {
   /** URL of a route/handler that renders this island's HTML fragment
@@ -43,96 +44,17 @@ export function encodeServerIslandProps(props: Record<string, unknown>): string 
   return encodeURIComponent(JSON.stringify(props));
 }
 
-// One lifecycle for full loads, SPA swaps and nested islands. Keep incomplete
-// elements in the map so a navigation can cancel observers, idle jobs and fetches.
-// Completed/error elements are marked, so repeated scans never refetch them.
-const LOADER = `<script>(function(){
-  if(window.__bextSI===2){window.__bextScanServerIslands();return;}
-  window.__bextSI=2;
-  var pending=new Map();
-  function cancel(el,state){
-    if(pending.get(el)!==state)return;
-    if(state.controller)state.controller.abort();
-    if(state.io)state.io.disconnect();
-    if(state.idle!=null&&window.cancelIdleCallback)window.cancelIdleCallback(state.idle);
-    pending.delete(el);el.removeAttribute('data-bext-island-state');
-  }
-  function load(el,state){
-    if(pending.get(el)!==state)return;
-    if(!el.isConnected){cancel(el,state);return;}
-    if(state.controller)return;
-    if(state.io){state.io.disconnect();state.io=null;}
-    state.idle=null;
-    state.controller=new AbortController();
-    el.setAttribute('aria-busy','true');
-    Promise.resolve().then(function(){
-      var url=new URL(el.getAttribute('data-src'),location.href);
-      var props=el.getAttribute('data-props');
-      if(props)url.searchParams.set('__props',decodeURIComponent(props));
-      var fragment=el.getAttribute('data-fragment');
-      var headers={'x-bext-server-island':'1'};
-      if(fragment)headers['x-bext-fragment']=fragment;
-      return fetch(url.href,{headers:headers,credentials:'same-origin',cache:'no-store',signal:state.controller.signal});
-    }).then(function(response){
-      if(!response.ok||response.redirected)throw new Error('Unavailable server island');
-      return response.text();
-    }).then(function(html){
-      if(!el.isConnected||pending.get(el)!==state)return;
-      var fragment=el.getAttribute('data-fragment');
-      if(fragment){
-        var doc=new DOMParser().parseFromString(html,'text/html');
-        var match=Array.from(doc.querySelectorAll('[data-bext-fragment]')).find(function(node){return node.getAttribute('data-bext-fragment')===fragment;});
-        if(!match)throw new Error('Missing server island fragment');
-        html=match.innerHTML;
-      }
-      el.innerHTML=html;
-      el.setAttribute('data-bext-island-state','ready');
-      el.removeAttribute('aria-busy');
-      pending.delete(el);
-      el.querySelectorAll('script').forEach(function(old){
-        var script=document.createElement('script');
-        Array.from(old.attributes).forEach(function(attr){script.setAttribute(attr.name,attr.value);});
-        script.textContent=old.textContent;
-        old.replaceWith(script);
-      });
-      el.dispatchEvent(new CustomEvent('bext:island-loaded',{bubbles:true}));
-    }).catch(function(error){
-      if(!el.isConnected||pending.get(el)!==state)return;
-      pending.delete(el);
-      el.setAttribute('data-bext-island-state','error');
-      el.removeAttribute('aria-busy');
-      el.querySelectorAll('[data-bext-island-loading]').forEach(function(node){node.hidden=true;});
-      el.querySelectorAll('[data-bext-island-error]').forEach(function(node){node.hidden=false;});
-      el.dispatchEvent(new CustomEvent('bext:island-error',{bubbles:true}));
-    });
-  }
-  function scan(){
-    pending.forEach(function(state,el){if(!el.isConnected)cancel(el,state);});
-    document.querySelectorAll('bext-server-island').forEach(function(el){
-      if(el.hasAttribute('data-bext-island-state'))return;
-      var state={};pending.set(el,state);el.setAttribute('data-bext-island-state','pending');
-      var on=el.getAttribute('data-on');
-      if(on==='visible'&&window.IntersectionObserver){
-        state.io=new window.IntersectionObserver(function(entries){
-          if(entries.some(function(entry){return entry.isIntersecting;}))load(el,state);
-        });
-        state.io.observe(el);
-      }else if(on==='idle'&&window.requestIdleCallback){
-        state.idle=window.requestIdleCallback(function(){load(el,state);});
-      }else load(el,state);
-    });
-  }
-  window.__bextScanServerIslands=scan;
-  document.addEventListener('bext:navigated',scan);
-  document.addEventListener('bext:island-loaded',scan);
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scan,{once:true});else scan();
-})();</script>`;
+// Bundled from `./runtime-assets/server-island.client.ts`.
+const LOADER = `<script>${SERVER_ISLAND_RUNTIME_JS}</script>`;
 
 /**
  * Render a server island: a cacheable placeholder + a deferred client fetch of
  * `src`. The enclosing page stays ISR-cacheable; the fragment loads dynamically.
  */
 export function ServerIsland(p: ServerIslandProps): SafeHtml {
+  if (!p.src || !p.src.startsWith("/") || p.src.startsWith("//")) {
+    throw new Error(`ServerIsland src must be a same-origin root-relative path: "${p.src}"`);
+  }
   const fb =
     p.fallback == null ? "" : typeof p.fallback === "string" ? p.fallback : String(p.fallback);
   const propsAttr = p.props ? ` data-props="${escAttr(encodeServerIslandProps(p.props))}"` : "";

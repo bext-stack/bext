@@ -21,7 +21,14 @@
 // so two users on the same host share an entry. Only wrap loaders whose
 // output does NOT vary per user. If a loader varies on something else (e.g.
 // a locale from a header), fold it in via `config.vary`. Per-user / per-
-// session loaders must NOT be wrapped.
+// session / per-tenant-from-session loaders must NOT be wrapped:
+// `tools/check-cached-loader.ts` fails the framework tests when a wrapped
+// loader reads cookies, a session, an auth header or a tenant.
+//
+// FULL KEY STORED: the store is addressed by a 64-bit hash of the key, so
+// each entry also carries the full key string and a read only returns it when
+// the key matches. A hash collision (or an entry written by an older version
+// of this wrapper) is a miss, never another page's data.
 
 export interface LoaderCacheConfig {
   /** TTL in seconds. 0 / omitted falls back to the 60s use-cache default. */
@@ -38,6 +45,9 @@ export interface LoaderCacheConfig {
 }
 
 type LoaderArgs = { request: Request; params?: Record<string, string> };
+
+/** Marks an entry written with its full key (see "FULL KEY STORED" above). */
+const LC_ENVELOPE = "__bextLc";
 
 /** FNV-1a 32-bit. Two seeds give a 64-bit key for the (hi, lo) bridge call. */
 function lcHash32(s: string, seed: number): number {
@@ -66,8 +76,18 @@ export function cachedLoader<A extends LoaderArgs, R>(
   const tagsJson = JSON.stringify(config.tags ?? []);
   const wrapped = async (args: A): Promise<R> => {
     const g = globalThis as unknown as {
-      __bextCacheGet?: (hi: number, lo: number) => string | null;
-      __bextCacheSet?: (hi: number, lo: number, json: string, ttlMs: number, tagsJson: string) => void;
+      __bextCacheGet?: (hi: number, lo: number, site?: string) => string | null;
+      __bextCacheSet?: (
+        hi: number,
+        lo: number,
+        json: string,
+        ttlMs: number,
+        tagsJson: string,
+        startedAt?: number,
+        site?: string,
+      ) => void;
+      __env?: (key: string) => string | undefined;
+      process?: { env?: Record<string, string | undefined> };
     };
     const get = g.__bextCacheGet;
     const set = g.__bextCacheSet;
@@ -76,6 +96,15 @@ export function cachedLoader<A extends LoaderArgs, R>(
     if (typeof get !== "function" || typeof set !== "function" || method !== "GET") {
       return await fn(args);
     }
+
+    // Capture site & start timestamp synchronously BEFORE any await so the
+    // host cache write stays attributed to the right tenant and purge epoch
+    // even across multiplexed isolate interleavings.
+    const site =
+      (typeof g.__env === "function" ? g.__env("__BEXT_SITE") : undefined) ||
+      g.process?.env?.__BEXT_SITE ||
+      undefined;
+    const startedAt = Date.now();
 
     // Stable, collision-safe key: host + path + sorted params + sorted query
     // (+ caller vary), JSON-encoded so no component can forge a delimiter.
@@ -99,9 +128,11 @@ export function cachedLoader<A extends LoaderArgs, R>(
     const lo = lcHash32(keyStr, 0x9e3779b9);
 
     try {
-      const cached = get(hi, lo);
+      const cached = site !== undefined ? get(hi, lo, site) : get(hi, lo);
       if (cached != null) {
-        return JSON.parse(cached) as R;
+        const entry = JSON.parse(cached) as { [LC_ENVELOPE]?: number; k?: unknown; v?: R } | null;
+        if (entry && entry[LC_ENVELOPE] === 1 && entry.k === keyStr) return entry.v as R;
+        // Another key with the same hash, or an entry in the old bare format: miss.
       }
     } catch {
       /* corrupt entry / bad JSON — fall through and recompute */
@@ -112,7 +143,12 @@ export function cachedLoader<A extends LoaderArgs, R>(
     // Never cache a thrown-then-returned Response (redirects/404) or nullish.
     if (result != null && !(result instanceof Response)) {
       try {
-        set(hi, lo, JSON.stringify(result), ttlMs, tagsJson);
+        const payload = JSON.stringify({ [LC_ENVELOPE]: 1, k: keyStr, v: result });
+        if (site !== undefined) {
+          set(hi, lo, payload, ttlMs, tagsJson, startedAt, site);
+        } else {
+          set(hi, lo, payload, ttlMs, tagsJson, startedAt);
+        }
       } catch {
         /* best-effort: serialisation or store failure must not break render */
       }

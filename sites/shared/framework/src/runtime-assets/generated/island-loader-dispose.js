@@ -1,0 +1,1 @@
+(()=>{"use strict";function r(d){let n=window;if(n.__bextDisposeIslandLoader)n.__bextDisposeIslandLoader();let t=[],i=(e,s,o)=>{document.addEventListener(e,s,o),t.push([e,s,o])};n.__bextDisposeIslandLoader=()=>{t.forEach((e)=>{document.removeEventListener(e[0],e[1],e[2])}),t.length=0},d(i)};return r})()

@@ -27,7 +27,14 @@
 // responsibility (mirrors the base runtime).
 
 import { isSignal, type Signal } from "./core";
-import { escapeHtml, type Renderable } from "../jsx";
+import {
+  escapeHtml,
+  isDangerousUrl,
+  NAV_URL_ATTRS,
+  URL_ATTRS,
+  VALID_ATTR_NAME_RE,
+  type Renderable,
+} from "../jsx";
 
 // ── Render context ─────────────────────────────────────────────────────
 
@@ -235,9 +242,10 @@ export function h(tag: Tag, props: Props, ...children: any[]): string {
 
       // Reactive attribute (signal or thunk).
       if (isReactive(value)) {
+        const attrName = ATTR_ALIASES[key] ?? key;
+        if (!VALID_ATTR_NAME_RE.test(attrName)) continue;
         const id = ctx.nextMarker++;
         const initial = readReactive(value);
-        const attrName = ATTR_ALIASES[key] ?? key;
         if (ctx.mode === "client") {
           ctx.bindings.push({ type: "attr", markerId: id, name: attrName, reactive: value });
         }
@@ -246,21 +254,31 @@ export function h(tag: Tag, props: Props, ...children: any[]): string {
         } else if (initial === true) {
           attrParts.push(`data-bs-attr${id}="${attrName}" ${attrName}`);
         } else {
-          attrParts.push(
-            `data-bs-attr${id}="${attrName}" ${attrName}="${escapeHtml(String(initial))}"`,
-          );
+          const sv = String(initial);
+          const lc = attrName.toLowerCase();
+          if (URL_ATTRS.has(lc) && isDangerousUrl(sv, NAV_URL_ATTRS.has(lc))) {
+            attrParts.push(`data-bs-attr${id}="${attrName}"`);
+          } else {
+            attrParts.push(
+              `data-bs-attr${id}="${attrName}" ${attrName}="${escapeHtml(sv)}"`,
+            );
+          }
         }
         continue;
       }
 
       // Static value.
       const attr = ATTR_ALIASES[key] ?? key;
+      if (!VALID_ATTR_NAME_RE.test(attr)) continue;
       if (value === true) {
         attrParts.push(attr);
       } else if (key === "style" && typeof value === "object") {
         attrParts.push(`style="${escapeHtml(formatStyle(value))}"`);
       } else {
-        attrParts.push(`${attr}="${escapeHtml(String(value))}"`);
+        const sv = String(value);
+        const lc = attr.toLowerCase();
+        if (URL_ATTRS.has(lc) && isDangerousUrl(sv, NAV_URL_ATTRS.has(lc))) continue;
+        attrParts.push(`${attr}="${escapeHtml(sv)}"`);
       }
     }
   }
@@ -581,3 +599,4 @@ function _jsx(tag: any, props: any, _key?: any): string {
 }
 
 export { _jsx as jsx, _jsx as jsxs, _jsx as jsxDEV };
+export type { SignalsJSX as JSX } from "../jsx-types";

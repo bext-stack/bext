@@ -44,8 +44,17 @@ export interface RateLimitStore {
 }
 
 /** An in-process fixed-window store. Per-V8-isolate. */
-export function memoryRateStore(): RateLimitStore {
+export function memoryRateStore(maxEntries = 10_000): RateLimitStore {
   const windows = new Map<string, { count: number; resetAt: number }>();
+  const sweep = (now: number): void => {
+    for (const [k, v] of windows) {
+      if (now >= v.resetAt) windows.delete(k);
+    }
+    if (windows.size >= maxEntries) {
+      const oldest = windows.keys().next().value;
+      if (oldest !== undefined) windows.delete(oldest);
+    }
+  };
   const current = (key: string): { count: number; resetAt: number } | null => {
     const w = windows.get(key);
     if (!w) return null;
@@ -59,7 +68,9 @@ export function memoryRateStore(): RateLimitStore {
     hit(key, windowSecs) {
       const w = current(key);
       if (!w) {
-        const fresh = { count: 1, resetAt: Date.now() + windowSecs * 1000 };
+        const now = Date.now();
+        if (windows.size >= maxEntries) sweep(now);
+        const fresh = { count: 1, resetAt: now + windowSecs * 1000 };
         windows.set(key, fresh);
         return { ...fresh };
       }
@@ -109,7 +120,15 @@ export function createRateLimiter(opts: { store: RateLimitStore }): RateLimiter 
     async peek(key, o) {
       const { count, resetAt } = await store.peek(key);
       // peek reflects the NEXT hit's verdict against the current count.
-      return toResult(count, resetAt || Date.now(), o);
+      const allowed = count < o.max;
+      const now = Date.now();
+      return {
+        allowed,
+        limit: o.max,
+        remaining: Math.max(0, o.max - count),
+        retryAfterSecs: allowed ? 0 : Math.max(0, Math.ceil(((resetAt || now) - now) / 1000)),
+        resetAt: resetAt || now,
+      };
     },
     async attempt(key, o, fn) {
       const { count, resetAt } = await store.hit(key, o.windowSecs);
@@ -127,7 +146,10 @@ export function createRateLimiter(opts: { store: RateLimitStore }): RateLimiter 
  *  optional bucket name, so different routes/actions limit independently. */
 export function keyForRequest(request: Request, bucket = "default"): string {
   const h = request.headers;
+  // Prefer `x-bext-client-ip` stamped by bext-server (stripped from external
+  // clients), falling back to proxy headers when running standalone.
   const ip =
+    (h.get("x-bext-client-ip") ?? "").trim() ||
     (h.get("x-forwarded-for") ?? "").split(",")[0].trim() ||
     h.get("x-real-ip") ||
     h.get("cf-connecting-ip") ||

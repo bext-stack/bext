@@ -32,6 +32,8 @@ import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, existsSy
 import { resolve, join, dirname } from "path";
 import { buildCSS } from "./tailwind";
 import { createStandaloneEntry } from "./build-standalone";
+import { specificityCmp } from "./prism-match";
+import { MANIFEST_ISLAND_LOADER_FN } from "./runtime-assets/generated/manifest";
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
@@ -227,11 +229,7 @@ export async function build(opts: BuildOptions = {}) {
     }
   }
   walkPages(APP_DIR, "");
-  pages.sort((a, b) => {
-    if (a.isCatchAll !== b.isCatchAll) return a.isCatchAll ? 1 : -1;
-    if (a.isDynamic !== b.isDynamic) return a.isDynamic ? 1 : -1;
-    return 0;
-  });
+  pages.sort((a, b) => specificityCmp(a.routePath, b.routePath));
 
   const clientPages = pages.filter(p => p.isClient);
   const staticPages = pages.filter(p => !p.isClient);
@@ -286,6 +284,7 @@ export async function build(opts: BuildOptions = {}) {
       }
     }
     walkApi(apiDir, "");
+    apiRoutes.sort((a, b) => specificityCmp(a.routePath, b.routePath));
     if (apiRoutes.length) console.log(`  api        ${apiRoutes.length} routes`);
   }
 
@@ -490,38 +489,60 @@ var ROUTES = [\n${routeEntries.join(",\n")}\n];
 var API_ROUTES = [\n${apiEntries.join(",\n")}\n];
 var ACTIONS = [\n${actionEntries.join(",\n")}\n];
 
-function matchRoute(path) {
-  for (var i = 0; i < ROUTES.length; i++) {
-    var r = ROUTES[i];
-    if (!r.dynamic && r.path === path) return { route: r, params: {} };
+function matchFromList(path, list) {
+  var emptyTail = null;
+  for (var i = 0; i < list.length; i++) {
+    var r = list[i];
+    var found = matchPattern(path, r.path);
+    if (!found) continue;
+    if (found.emptyTail) {
+      if (emptyTail === null) emptyTail = { route: r, params: found.params };
+      continue;
+    }
+    if (found.catchAll && emptyTail !== null) return emptyTail;
+    return { route: r, params: found.params };
   }
-  for (var i = 0; i < ROUTES.length; i++) {
-    var r = ROUTES[i];
-    if (!r.dynamic) continue;
-    var params = matchDynamic(path, r.path);
-    if (params) return { route: r, params: params };
-  }
-  return null;
+  return emptyTail;
 }
 
-function matchDynamic(path, pattern) {
+function matchRoute(path) {
+  return matchFromList(path, ROUTES);
+}
+
+function safeDecodeSeg(s) {
+  try { return decodeURIComponent(s); } catch { return null; }
+}
+
+function matchPattern(path, pattern) {
   var pp = path.split("/").filter(Boolean);
   var pt = pattern.split("/").filter(Boolean);
-  var params = {};
+  var params = Object.create(null);
   for (var i = 0; i < pt.length; i++) {
-    if (pt[i].startsWith("[...") && pt[i].endsWith("]")) {
-      params[pt[i].slice(4, -1)] = pp.slice(i).join("/");
-      return params;
+    var seg = pt[i];
+    var optCatch = seg.startsWith("[[...") && seg.endsWith("]]") && seg.length > 7;
+    if (optCatch || (seg.startsWith("[...") && seg.endsWith("]") && seg.length > 5)) {
+      var name = optCatch ? seg.slice(5, -2) : seg.slice(4, -1);
+      var rest = [];
+      for (var j = i; j < pp.length; j++) {
+        var dec = safeDecodeSeg(pp[j]);
+        if (dec === null) return null;
+        rest.push(dec);
+      }
+      var rem = rest.join("/");
+      params[name] = rem;
+      return { params: params, catchAll: true, emptyTail: rem.length === 0 };
     }
-    if (pt[i].startsWith("[") && pt[i].endsWith("]")) {
-      if (i >= pp.length) return null;
-      params[pt[i].slice(1, -1)] = pp[i];
-    } else {
-      if (i >= pp.length || pt[i] !== pp[i]) return null;
+    if (i >= pp.length) return null;
+    if (seg.startsWith("[") && seg.endsWith("]") && seg.length > 2) {
+      var d = safeDecodeSeg(pp[i]);
+      if (d === null) return null;
+      params[seg.slice(1, -1)] = d;
+    } else if (seg !== pp[i]) {
+      return null;
     }
   }
   if (pp.length !== pt.length) return null;
-  return params;
+  return { params: params, catchAll: false, emptyTail: false };
 }
 
 function escHtml(s) { return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
@@ -546,21 +567,21 @@ globalThis.__fetch = function(requestJson) {
 
   // API routes
   if (path.startsWith("/api/") || path === "/api") {
-    for (var i = 0; i < API_ROUTES.length; i++) {
-      if (API_ROUTES[i].path === path) {
-        var method = (req.method || "GET").toUpperCase();
-        var fn = API_ROUTES[i].handler[method] || API_ROUTES[i].handler[method.toLowerCase()] || API_ROUTES[i].handler.default;
-        if (fn) {
-          try {
-            var result = fn(req);
-            if (typeof result === "object" && result.status) return JSON.stringify(result);
-            return JSON.stringify({ status: 200, headers: [["content-type","application/json"]], body: JSON.stringify(result) });
-          } catch(e) {
-            return JSON.stringify({ status: 500, headers: [["content-type","application/json"]], body: JSON.stringify({ error: e.message }) });
-          }
+    var apiMatch = matchFromList(path, API_ROUTES);
+    if (apiMatch) {
+      var method = (req.method || "GET").toUpperCase();
+      var fn = apiMatch.route.handler[method] || apiMatch.route.handler[method.toLowerCase()] || apiMatch.route.handler.default;
+      if (fn) {
+        try {
+          req.params = apiMatch.params;
+          var result = fn(req, { params: apiMatch.params });
+          if (typeof result === "object" && result && result.status) return JSON.stringify(result);
+          return JSON.stringify({ status: 200, headers: [["content-type","application/json"]], body: JSON.stringify(result) });
+        } catch(e) {
+          return JSON.stringify({ status: 500, headers: [["content-type","application/json"]], body: JSON.stringify({ error: e.message }) });
         }
-        return JSON.stringify({ status: 405, headers: [], body: "Method Not Allowed" });
       }
+      return JSON.stringify({ status: 405, headers: [], body: "Method Not Allowed" });
     }
   }
 
@@ -658,19 +679,12 @@ globalThis.__fetch = function(requestJson) {
       if (islandKeys.length || signalKeys.length) {
         var preloads = VENDOR_HINTS.map(function(v) { return '<link rel="modulepreload" href="' + v + '" />'; }).join("\\n");
         if (preloads) html = html.replace("</head>", preloads + "</head>");
-        // Loader: per-element, route to the matching manifest by data-runtime.
+        // Loader bundled from ./runtime-assets/manifest-island-loader.client.ts.
         var rmap = JSON.stringify(ISLAND_MANIFEST);
         var smap = JSON.stringify(SIGNAL_ISLAND_MANIFEST);
         html = html.replace(
           "</body>",
-          '<script type="module">(function(){var rm=' + rmap + ';var sm=' + smap + ';' +
-          'document.querySelectorAll("bext-island[data-component]").forEach(function(el){' +
-            'if(el.__prism||el.__bs_mounted)return;' +
-            'var n=el.dataset.component;var rt=el.dataset.runtime;' +
-            'var u=(rt==="signals")?sm[n]:rm[n];' +
-            'if(!u)return;' +
-            'import(u).then(function(mod){if(mod.mount)mod.mount()}).catch(function(e){console.error("[bext]",n,e)});' +
-          '});})()</script>\\n</body>',
+          '<script type="module">' + ${JSON.stringify(MANIFEST_ISLAND_LOADER_FN)} + '({rm:' + rmap + ',sm:' + smap + '});</script>\\n</body>',
         );
       }
     }

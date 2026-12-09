@@ -72,7 +72,7 @@ function isVoidElement(tag: string): boolean {
   }
 }
 
-const ATTR_ALIASES: Record<string, string> = {
+const ATTR_ALIASES: Record<string, string> = Object.assign(Object.create(null), {
   className: "class",
   charSet: "charset",
   htmlFor: "for",
@@ -81,7 +81,7 @@ const ATTR_ALIASES: Record<string, string> = {
   crossOrigin: "crossorigin",
   autoComplete: "autocomplete",
   autoFocus: "autofocus",
-};
+});
 
 // Exported so the build-time PRISM compile pass (bext-core's
 // `prism_compile`) can import this exact function and avoid a
@@ -95,8 +95,23 @@ const ATTR_ALIASES: Record<string, string> = {
 // leaf labels).
 const ESC_RE = /[&<>"]/;
 export function escapeHtml(s: string): string {
-  if (!ESC_RE.test(s)) return s;
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const m = ESC_RE.exec(s);
+  if (m === null) return s;
+  let out = s.slice(0, m.index);
+  let last = m.index;
+  for (let i = m.index; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    let esc: string;
+    if (ch === 38) esc = "&amp;";
+    else if (ch === 60) esc = "&lt;";
+    else if (ch === 62) esc = "&gt;";
+    else if (ch === 34) esc = "&quot;";
+    else continue;
+    if (i > last) out += s.slice(last, i);
+    out += esc;
+    last = i + 1;
+  }
+  return last < s.length ? out + s.slice(last) : out;
 }
 
 // ── XSS-safe child rendering ────────────────────────────────────────
@@ -155,8 +170,7 @@ export function stripSentinel(s: string): string {
  *  via `__bextChild`/`renderChild`, and the signals runtime applies too.
  *  `escapeHtml` regex-bails on plain text, so the common
  *  case (no special chars) costs one regex test. */
-function emitChild(c: any): string {
-  if (c instanceof SafeHtml) return c.s;                 // brand → clean passthrough
+function emitChild(c: string): string {
   // Legacy \x01-marked string: SLICE the marker (the parent re-wraps this body
   // in safe(), so the brand re-establishes safety — the in-band marker is
   // redundant and must not survive to the now-strip-less response sink). Plain
@@ -190,13 +204,35 @@ function isAsync(v: any): boolean {
   return false;
 }
 
+const STYLE_KEY_CACHE: Record<string, string> = Object.create(null);
+let styleKeyCacheSize = 0;
+
+function kebabStyleKey(k: string): string {
+  const cached = STYLE_KEY_CACHE[k];
+  if (cached !== undefined) return cached;
+  let hasUpper = false;
+  for (let i = 0; i < k.length; i++) {
+    const c = k.charCodeAt(i);
+    if (c >= 65 && c <= 90) {
+      hasUpper = true;
+      break;
+    }
+  }
+  const kebab = hasUpper ? k.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase()) : k;
+  if (styleKeyCacheSize < 512) {
+    STYLE_KEY_CACHE[k] = kebab;
+    styleKeyCacheSize++;
+  }
+  return kebab;
+}
+
 function formatStyle(style: Record<string, string | number>): string {
   let out = "";
   let first = true;
   for (const k in style) {
     if (!first) out += ";";
     first = false;
-    out += k.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase()) + ":" + style[k];
+    out += kebabStyleKey(k) + ":" + style[k];
   }
   return out;
 }
@@ -207,20 +243,72 @@ function formatStyle(style: Record<string, string | number>): string {
 // scheme. `data:` is additionally blocked on *navigation* attrs (where
 // `data:text/html` executes) but allowed on media attrs so data-URI images
 // keep working.
-const URL_ATTRS = new Set([
+export const URL_ATTRS = new Set([
   "href", "src", "action", "formaction", "poster", "xlink:href",
   "cite", "ping", "background", "data",
 ]);
-const NAV_URL_ATTRS = new Set(["href", "action", "formaction", "cite", "ping"]);
+export const NAV_URL_ATTRS = new Set(["href", "action", "formaction", "cite", "ping", "xlink:href", "data"]);
+export const VALID_ATTR_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
 
-function isDangerousUrl(value: string, isNav: boolean): boolean {
+function isSafeDataImage(v: string): boolean {
+  return (
+    v.startsWith("data:image/png;") ||
+    v.startsWith("data:image/jpeg;") ||
+    v.startsWith("data:image/jpg;") ||
+    v.startsWith("data:image/gif;") ||
+    v.startsWith("data:image/webp;") ||
+    v.startsWith("data:image/avif;")
+  );
+}
+
+// Common non-URL lowercase HTML/SVG attribute names that are always valid
+// identifiers and can never carry a javascript:/vbscript:/data: URL sink.
+// Fast-pathing these skips VALID_ATTR_NAME_RE.test + toLowerCase + URL_ATTRS.has.
+const SAFE_NON_URL_ATTRS = new Set([
+  "id", "type", "name", "value", "role", "rel", "alt", "title", "target",
+  "placeholder", "width", "height", "viewBox", "fill", "stroke", "d",
+  "xmlns", "disabled", "checked", "selected", "readonly", "required",
+  "hidden", "open", "loading", "decoding", "fetchpriority", "sizes",
+  "srcset", "media", "lang", "dir", "tabindex", "autocomplete", "autofocus",
+  "for", "charset", "content", "property", "http-equiv", "crossorigin",
+  "method", "enctype", "novalidate", "min", "max", "step", "rows", "cols",
+  "maxlength", "minlength", "pattern", "multiple", "accept", "download",
+  "colspan", "rowspan", "scope", "datetime", "stroke-width", "stroke-linecap",
+  "stroke-linejoin", "fill-rule", "clip-rule", "cx", "cy", "r", "x", "y",
+  "x1", "y1", "x2", "y2", "rx", "ry", "points", "transform", "opacity",
+  "slot", "part", "is", "as", "integrity", "nonce", "draggable",
+  "aria-label", "aria-hidden", "aria-expanded", "aria-controls", "aria-current",
+  "aria-selected", "aria-disabled", "aria-live", "aria-labelledby",
+  "aria-describedby", "aria-modal", "aria-haspopup", "aria-pressed",
+  "aria-checked", "aria-atomic", "aria-busy", "aria-invalid", "aria-required",
+  "aria-readonly", "aria-orientation", "aria-valuemin", "aria-valuemax",
+  "aria-valuenow", "aria-valuetext", "aria-roledescription", "aria-owns",
+  "aria-activedescendant", "aria-colspan", "aria-rowspan",
+]);
+
+export function isDangerousUrl(value: string, isNav: boolean): boolean {
+  // O(1) zero-alloc fast path for the 99.9% case: relative paths, fragments,
+  // queries, dot-relative URLs, and standard http(s) URLs. Because '/', '#',
+  // '?', '.' and 'h' are all outside [\x00-\x20], stripping ASCII whitespace
+  // and control chars cannot turn any of these into javascript:/vbscript:/data:.
+  if (value.length === 0) return false;
+  const c0 = value.charCodeAt(0);
+  if (c0 === 47 || c0 === 35 || c0 === 63 || c0 === 46) return false; // / # ? .
+  if (c0 === 104 && (value.startsWith("https://") || value.startsWith("http://"))) return false;
+  if (c0 === 109 && value.startsWith("mailto:")) return false;
+  if (c0 === 116 && value.startsWith("tel:")) return false;
   // Browsers ignore ASCII whitespace/control chars inside URLs (the classic
   // `java\tscript:` evasion), so strip 0x00–0x20 before testing the scheme;
   // lower-case for case-insensitivity. HTML-entity evasions (`&#106;avascript:`)
   // are already inert because formatAttrs escapes `&`.
   const v = value.replace(/[\x00-\x20]+/g, "").toLowerCase();
   if (v.startsWith("javascript:") || v.startsWith("vbscript:")) return true;
-  if (isNav && v.startsWith("data:")) return true;
+  if (v.startsWith("data:")) {
+    if (isNav) return true;
+    // Allow raster data-URI images on media attrs (`<img src="data:image/...">`),
+    // but block executable `data:text/html`, `data:text/javascript`, `data:image/svg+xml`.
+    return !isSafeDataImage(v);
+  }
   return false;
 }
 
@@ -252,9 +340,14 @@ let previousEscapedClass = "";
  *  folded_conditional_attr_* tests. */
 export function attr(name: string, value: unknown): string {
   if (value == null || value === false) return "";
+  const isKnownSafe = SAFE_NON_URL_ATTRS.has(name);
+  if (!isKnownSafe && !VALID_ATTR_NAME_RE.test(name)) return "";
   if (value === true) return " " + name;
   const sv = typeof value === "string" ? value : String(value);
-  if (URL_ATTRS.has(name) && isDangerousUrl(sv, NAV_URL_ATTRS.has(name))) return "";
+  if (!isKnownSafe) {
+    const lc = name.toLowerCase();
+    if (URL_ATTRS.has(lc) && isDangerousUrl(sv, NAV_URL_ATTRS.has(lc))) return "";
+  }
   return ` ${name}="${escapeHtml(sv)}"`;
 }
 
@@ -293,6 +386,8 @@ function formatAttrs(props: Props): string {
       continue;
     }
     const attr = ATTR_ALIASES[key] ?? key;
+    const isKnownSafe = SAFE_NON_URL_ATTRS.has(attr);
+    if (!isKnownSafe && !VALID_ATTR_NAME_RE.test(attr)) continue;
     if (value === true) {
       out += " " + attr;
     } else if (key === "style" && typeof value === "object") {
@@ -301,7 +396,10 @@ function formatAttrs(props: Props): string {
       const sv = typeof value === "string" ? value : String(value);
       // Drop URL attributes whose value resolves to a dangerous scheme
       // (`javascript:` etc.) — HTML-escaping alone wouldn't neutralize it.
-      if (URL_ATTRS.has(attr) && isDangerousUrl(sv, NAV_URL_ATTRS.has(attr))) continue;
+      if (!isKnownSafe) {
+        const lc = attr.toLowerCase();
+        if (URL_ATTRS.has(lc) && isDangerousUrl(sv, NAV_URL_ATTRS.has(lc))) continue;
+      }
       out += ` ${attr}="${escapeHtml(sv)}"`;
     }
   }
@@ -343,6 +441,22 @@ export async function* asAsyncIterable(value: Renderable): AsyncIterable<string>
   // Promise<Renderable>
   if (typeof (value as any).then === "function") {
     const resolved = await (value as Promise<SettledRenderable>);
+    // Plain strings resolved from user Promises (e.g. `Promise<string>` or
+    // `Promise<string[]>`) are user text children, NOT trusted element chunks
+    // (sync JSX elements return `SafeHtml`; async elements return `AsyncIterable`).
+    if (typeof resolved === "string") { yield emitChild(resolved); return; }
+    if (Array.isArray(resolved)) {
+      let buf = "";
+      for (const item of flat(resolved)) {
+        if (typeof item === "string") { buf += emitChild(item); continue; }
+        if (typeof item === "number") { buf += String(item); continue; }
+        if (item instanceof SafeHtml) { buf += item.s; continue; }
+        if (buf) { yield buf; buf = ""; }
+        yield* asAsyncIterable(item);
+      }
+      if (buf) yield buf;
+      return;
+    }
     yield* asAsyncIterable(resolved);
     return;
   }
@@ -366,28 +480,9 @@ export async function collect(iter: AsyncIterable<string>): Promise<string> {
   return out;
 }
 
-/** The JSX factory.
- *
- *  Returns a string when the entire subtree resolves synchronously
- *  (zero allocations beyond the existing string concat). Returns an
- *  `AsyncIterable<string>` (or `Promise<string>` from a component) as
- *  soon as anything async is encountered, so the streaming host can
- *  pipe chunks to the response without buffering. */
-export function h(tag: Tag, props: Props, ...children: any[]): Renderable {
-  // Component invocation. We don't know yet whether the result is
-  // sync or async — pass it back to the caller as-is. The runtime
-  // adapters (`asAsyncIterable`) handle either.
-  if (typeof tag === "function") {
-    if (children.length === 0) {
-      // No children — pass props directly, skip the {...props} clone.
-      return (tag as Component)(props ?? {});
-    }
-    const merged: any = { ...props };
-    const flatChildren = flat(children);
-    merged.children = flatChildren.length === 1 ? flatChildren[0] : flatChildren;
-    return (tag as Component)(merged);
-  }
-
+/** Render an intrinsic HTML/SVG element given a children array directly
+ *  (avoids spreading `...children` into `h()`'s rest array on every `jsxs()`). */
+function renderIntrinsic(tag: string, props: Props, children: any[]): Renderable {
   const attrs = formatAttrs(props);
 
   // Raw-text elements (HTML spec): `<script>` / `<style>` content is CDATA —
@@ -440,7 +535,7 @@ export function h(tag: Tag, props: Props, ...children: any[]): Renderable {
     if (t === "number") { body += c; continue; }
     if (c instanceof SafeHtml) { body += c.s; continue; }
     if (Array.isArray(c) || isAsync(c)) { allPrimitive = false; break; }
-    body += c;
+    body += rawText ? String(c) : escapeHtml(String(c));
   }
   if (allPrimitive) return safe(`<${tag}${attrs}>${body}</${tag}>`);
 
@@ -454,11 +549,39 @@ export function h(tag: Tag, props: Props, ...children: any[]): Renderable {
     let body = "";
     for (let i = 0; i < flatChildren.length; i++) {
       const c = flatChildren[i];
-      body += typeof c === "string" ? (rawText ? c : emitChild(c)) : (c instanceof SafeHtml ? c.s : String(c));
+      const t = typeof c;
+      if (t === "string") body += rawText ? c : emitChild(c);
+      else if (t === "number") body += c;
+      else if (c instanceof SafeHtml) body += c.s;
+      else body += rawText ? String(c) : escapeHtml(String(c));
     }
     return safe(`<${tag}${attrs}>${body}</${tag}>`);
   }
   return asyncElement(tag, attrs, flatChildren);
+}
+
+/** The JSX factory.
+ *
+ *  Returns a string when the entire subtree resolves synchronously
+ *  (zero allocations beyond the existing string concat). Returns an
+ *  `AsyncIterable<string>` (or `Promise<string>` from a component) as
+ *  soon as anything async is encountered, so the streaming host can
+ *  pipe chunks to the response without buffering. */
+export function h(tag: Tag, props: Props, ...children: any[]): Renderable {
+  // Component invocation. We don't know yet whether the result is
+  // sync or async — pass it back to the caller as-is. The runtime
+  // adapters (`asAsyncIterable`) handle either.
+  if (typeof tag === "function") {
+    if (children.length === 0) {
+      // No children — pass props directly, skip the {...props} clone.
+      return (tag as Component)(props ?? {});
+    }
+    const flatChildren = flat(children);
+    const mergedChildren = flatChildren.length === 1 ? flatChildren[0] : flatChildren;
+    return (tag as Component)(props ? { ...props, children: mergedChildren } : { children: mergedChildren });
+  }
+
+  return renderIntrinsic(tag, props, children);
 }
 
 async function* asyncElement(
@@ -545,6 +668,7 @@ export function renderChild(c: any): string {
     return escapeHtml(c);
   }
   if (c == null || c === false || c === true) return "";
+  if (typeof c === "number") return String(c);
   if (c instanceof SafeHtml) return c.s; // brand → clean passthrough (no sentinel)
   if (Array.isArray(c)) {
     let s = "";
@@ -557,7 +681,7 @@ export function renderChild(c: any): string {
 /** JSX `<>...</>` fragment. Same sync-vs-async logic as element children. */
 export function Fragment(props: { children?: any }): Renderable {
   const c = props.children;
-  if (c == null) return "";
+  if (c == null || c === false || c === true) return "";
   const arr = Array.isArray(c) ? flat(c) : [c];
   let body = "";
   let anyAsync = false;
@@ -566,7 +690,7 @@ export function Fragment(props: { children?: any }): Renderable {
     if (typeof child === "string") { body += emitChild(child); continue; }
     if (child instanceof SafeHtml) { body += child.s; continue; }
     if (isAsync(child)) { anyAsync = true; break; }
-    body += String(child);
+    body += escapeHtml(String(child));
   }
   if (!anyAsync) return safe(body);
   return (async function* () {
@@ -596,7 +720,7 @@ function _jsx(tag: any, props: any, _key?: any): Renderable {
   // compiler-created props object instead of cloning it at every element.
   if (typeof tag !== "function") {
     const children = props?.children;
-    if (Array.isArray(children)) return h(tag, props, ...children);
+    if (Array.isArray(children)) return renderIntrinsic(tag, props, children);
 
     // Automatic JSX emits the common zero/scalar-child shapes directly in
     // `props`. Render those here so every leaf does not allocate h()'s rest
@@ -647,12 +771,15 @@ function _jsx(tag: any, props: any, _key?: any): Renderable {
     componentChildren != null && componentChildren !== false && componentChildren !== true
   ) return tag(props);
 
-  const { children, ...rest } = props || {};
-  if (children != null) {
-    if (Array.isArray(children)) return h(tag, rest, ...children);
-    return h(tag, rest, children);
+  if (componentChildren != null) {
+    const flatChildren = Array.isArray(componentChildren)
+      ? flat(componentChildren)
+      : (componentChildren === false || componentChildren === true ? [] : [componentChildren]);
+    const mergedChildren = flatChildren.length === 1 ? flatChildren[0] : flatChildren;
+    return tag({ ...props, children: mergedChildren });
   }
-  return h(tag, rest);
+  const { children: _ignored, ...rest } = props;
+  return tag(rest);
 }
 // Direct exports (NOT re-export aliases): the prod compile runs Turbopack
 // tree_shaking_mode=ReexportsOnly; jsx/jsxs are consumed via a runtime
@@ -661,3 +788,7 @@ function _jsx(tag: any, props: any, _key?: any): Renderable {
 export function jsx(tag: any, props: any, key?: any) { return _jsx(tag, props, key); }
 export function jsxs(tag: any, props: any, key?: any) { return _jsx(tag, props, key); }
 export function jsxDEV(tag: any, props: any, key?: any) { return _jsx(tag, props, key); }
+
+// Strict JSX namespace exported by default from `@bext-stack/framework/jsx-runtime`
+// and `@bext-stack/framework/jsx-dev-runtime` (pure compile-time, zero emit).
+export type { JSX } from "./jsx-types";

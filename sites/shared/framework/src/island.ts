@@ -14,6 +14,9 @@
  * server-rendered fallback stays interactive until hydration happens.
  */
 
+import { escapeHtml, safe, type SafeHtml } from "./jsx";
+import { ISLAND_LOADER_RUNTIME_FN } from "./runtime-assets/generated/manifest";
+
 /**
  * Render an island marker with server-side fallback HTML.
  *
@@ -21,16 +24,14 @@
  * @param props — Serializable props passed to the client component
  * @param fallback — Static HTML rendered server-side (shown before hydration)
  */
-export function island(name: string, props: Record<string, any>, fallback = ""): string {
+export function island(name: string, props: Record<string, any>, fallback = ""): SafeHtml {
   const propsJson = JSON.stringify(props)
     .replace(/&/g, "&amp;")
     .replace(/'/g, "&#39;")
     .replace(/</g, "\\u003c");
-  // Prefix the safe-HTML sentinel (\x01) so a bare `{island(...)}` child is
-  // passed through (not escaped) under the runtime's auto-escaping; the
-  // response sink strips it before the browser sees it. `<Raw html={island()}>`
-  // still works too (double sentinel, both stripped).
-  return `\x01<bext-island data-component="${name}" data-props='${propsJson}'>${fallback}</bext-island>`;
+  return safe(
+    `<bext-island data-component="${escapeHtml(name)}" data-props='${propsJson}'>${fallback}</bext-island>`,
+  );
 }
 
 /**
@@ -58,38 +59,8 @@ export function island(name: string, props: Record<string, any>, fallback = ""):
  * Opt out of laziness for a critical island (e.g. primary nav): add a
  * `data-eager` attribute to its `<bext-island>` marker and it hydrates on load.
  */
-export function islandScript(basePath = "/islands"): string {
-  // Sentinel-prefixed (see island()) so a bare `{islandScript()}` child isn't escaped.
-  return `\x01<script type="module">
-(function(){
-  var BASE='${basePath}';
-  // Import an island's module + mount it on its element. Idempotent: the
-  // per-element flag lets the observer and the interaction fallback both fire safely.
-  function hydrate(el){
-    if(el.__bextHydrated)return;
-    el.__bextHydrated=true;
-    var n=el.dataset.component,p={};
-    try{p=JSON.parse(el.dataset.props||'{}')}catch(e){}
-    import(BASE+'/'+n+'.js').then(function(m){if(m&&m.mount)m.mount(el,p)}).catch(function(e){console.warn('Island '+n+':',e)});
-  }
-  var els=document.querySelectorAll('bext-island');
-  // No IntersectionObserver → keep the original eager behavior (no regression).
-  if(!('IntersectionObserver'in window)){els.forEach(hydrate);return;}
-  var io=new IntersectionObserver(function(entries){
-    entries.forEach(function(en){if(!en.isIntersecting)return;var el=en.target;el.__bextFire?el.__bextFire():hydrate(el)});
-  },{rootMargin:'200px'});
-  var EV=['focusin','pointerover','touchstart'],OPT={once:true,passive:true,capture:true};
-  els.forEach(function(el){
-    // data-eager opts a critical island (e.g. nav) into immediate hydration.
-    if(el.dataset.eager!=null){hydrate(el);return;}
-    // Hydrate on first interaction OR intersection, whichever wins. fire() also
-    // tears itself down so the loser can't re-run (hydrate() is guarded anyway).
-    function fire(){EV.forEach(function(t){el.removeEventListener(t,fire,OPT)});io.unobserve(el);hydrate(el)}
-    el.__bextFire=fire;
-    EV.forEach(function(t){el.addEventListener(t,fire,OPT)});
-    // observe() fires an initial callback — above-the-fold islands hydrate at once.
-    io.observe(el);
-  });
-})();
-</script>`;
+export function islandScript(basePath = "/islands"): SafeHtml {
+  // Bundled from `./runtime-assets/island-loader.client.ts`.
+  const safeBase = JSON.stringify(basePath).replace(/</g, "\\u003c");
+  return safe(`<script type="module">${ISLAND_LOADER_RUNTIME_FN}(${safeBase});</script>`);
 }

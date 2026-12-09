@@ -26,6 +26,65 @@ export { json, html, text, xml, redirect, notFound, cached } from "./response";
 export { cachedLoader } from "./cached-loader";
 export type { LoaderCacheConfig } from "./cached-loader";
 
+// Typed loaders, pages, Standard Schema v1 validation, and typed actions
+export {
+  defineLoader,
+  defineAction,
+  actionOk,
+  actionErr,
+  isActionOk,
+  isActionErr,
+  LoaderValidationError,
+  isStandardSchema,
+  validateStandardSchema,
+  formatStandardIssues,
+  extractSearchParams,
+  s,
+} from "./loader";
+export type {
+  StandardSchemaV1,
+  StandardSchemaV1Props,
+  StandardSchemaV1Result,
+  StandardSchemaV1SuccessResult,
+  StandardSchemaV1FailureResult,
+  StandardSchemaV1Issue,
+  StandardSchemaV1PathSegment,
+  StandardSchemaV1Types,
+  StandardSchemaInput,
+  StandardSchemaOutput,
+  StandardSchemaIssue,
+  FormattedValidationIssue,
+  BextSchema,
+  StringSchemaOptions,
+  NumberSchemaOptions,
+  BooleanSchemaOptions,
+  ArraySchemaOptions,
+  InferObjectInput,
+  InferObjectOutput,
+  ValidationTarget,
+  RawSearchParams,
+  RawLoaderArgs,
+  LoaderContext,
+  DefinedLoaderMeta,
+  DefinedLoader,
+  LoaderValidationErrorHandler,
+  DefineLoaderSpec,
+  LoaderData,
+  LoaderParams,
+  LoaderSearchParams,
+  ActionOk,
+  ActionErr,
+  ActionResult,
+  RawActionArgs,
+  ActionContext,
+  DefinedActionMeta,
+  DefinedAction,
+  ActionValidationErrorHandler,
+  DefineActionSpec,
+  ActionData,
+  PageProps,
+} from "./loader";
+
 // SEO
 export { robotsTxt, sitemapXml } from "./seo";
 
@@ -45,7 +104,13 @@ export { htmlTpl, safeHtml, rawHtml } from "./html-tpl";
 export { renderToString } from "./render-component";
 
 // Component-authoring type aliases (reuse the `Renderable` re-exported above).
-export type { PropsWithChildren, Component } from "./jsx-types";
+export type {
+  PropsWithChildren,
+  Component,
+  JSX,
+  HTMLAttributes,
+  SVGAttributes,
+} from "./jsx-types";
 
 // Streaming + Suspense
 export {
@@ -59,7 +124,103 @@ export { Form, FORM_CLIENT_RUNTIME } from "./form";
 export type { FormProps } from "./form";
 
 // Islands
-export { island, islandScript } from "./island";
+import { island as legacyIsland } from "./island";
+import {
+  island as renderTypedIsland,
+  isTypedIslandDefinition,
+  type RenderTypedIslandOptions,
+  type TypedIslandDefinition,
+  type TypedIslandInput,
+} from "./typed-island";
+import type { SafeHtml } from "./jsx";
+
+export { islandScript } from "./island";
+export function island<TDef extends TypedIslandDefinition<any, any>>(
+  def: TDef,
+  props: TypedIslandInput<TDef>,
+  options?: RenderTypedIslandOptions,
+): SafeHtml;
+export function island(
+  name: string,
+  props: Record<string, any>,
+  fallback?: string,
+): SafeHtml;
+export function island(
+  defOrName: TypedIslandDefinition<any, any> | string,
+  props: any,
+  optionsOrFallback?: RenderTypedIslandOptions | string,
+): SafeHtml {
+  if (isTypedIslandDefinition(defOrName)) {
+    return renderTypedIsland(
+      defOrName,
+      props,
+      typeof optionsOrFallback === "object" ? optionsOrFallback : undefined,
+    );
+  }
+  return legacyIsland(
+    defOrName,
+    props,
+    typeof optionsOrFallback === "string" ? optionsOrFallback : "",
+  );
+}
+
+export {
+  defineTypedIsland,
+  typedIsland,
+  hydrateTypedIsland,
+  isTypedIslandHydrated,
+  unmountTypedIsland,
+  bootstrapTypedIslands,
+  readTypedIslandProps,
+  serializeIslandProps,
+  resolveTypedIslandEntry,
+  registerTypedIslandManifest,
+  clearTypedIslandManifest,
+  createIslandPageContext,
+  withIslandPageContext,
+  resetTypedIslandPageScripts,
+  isTypedIslandDefinition,
+  getTypedIsland,
+  listTypedIslands,
+  clearTypedIslandRegistry,
+  IslandPropsValidationError,
+} from "./typed-island";
+export type {
+  IslandHydrateStrategy,
+  IslandValidationBoundary,
+  TypedIslandManifestEntry,
+  TypedIslandManifestFile,
+  TypedIslandManifest,
+  TypedIslandSpec,
+  TypedIslandDefinition,
+  TypedIslandInput,
+  TypedIslandOutput,
+  IslandPageContext,
+  RenderTypedIslandOptions,
+  TypedIslandHandle,
+  HydrateTypedIslandOptions,
+  BootstrapTypedIslandsOptions,
+  TypedIslandBootstrapController,
+} from "./typed-island";
+export {
+  defineIsland,
+  readIslandProps,
+  mountIslands,
+  getIsland,
+  listIslands,
+  clearIslandRegistry,
+} from "./define-island";
+export type {
+  IslandCleanup,
+  IslandSetup,
+  IslandPropsReader,
+  IslandValidator,
+  DefineIslandSpec,
+  ReadIslandPropsOptions,
+  IslandHandle,
+  BootOptions,
+  DefinedIsland,
+} from "./define-island";
 
 // Server Islands (steal from Astro) — keep the page shell ISR-cached while a
 // personalized/dynamic fragment loads separately. See plan/bun-steals/.
@@ -113,3 +274,45 @@ export type { HtmlRule } from "./bridge";
 // (steal from Bun.password). See plan/bun-steals/.
 export { password, pbkdf2 } from "./password";
 export type { PasswordAlgorithm, PasswordHashOptions, Pbkdf2Options } from "./password";
+
+// Partial Prerendering (RUN-03): static shell + out-of-order Suspense holes.
+export {
+  PprHole,
+  PprSuspense,
+  definePprRoute,
+  renderPprStaticShell,
+  buildPprRouteShell,
+  streamPprRoute,
+} from "./ppr";
+export type {
+  PprHoleProps,
+  PprSuspenseProps,
+  PprHoleResolver,
+  PprRouteDefinition,
+  PprShellManifest,
+  RenderPprStaticShellOptions,
+  StreamPprOptions,
+} from "./ppr";
+
+// Resilience & soft-navigation island lifecycle primitives.
+export {
+  singleFlight,
+  createSingleFlightGroup,
+  fetchWithTimeout,
+  createL1Cache,
+  getIslandAbortSignal,
+  onIslandCleanup,
+  teardownIsland,
+  sweepDisconnectedIslands,
+  installIslandTeardownListener,
+} from "./resilience";
+export type {
+  SingleFlightGroup,
+  FetchWithTimeoutInit,
+  L1CacheOptions,
+  L1CacheEntry,
+  L1Cache,
+} from "./resilience";
+
+// Client runtime externalization helpers (additive alongside inline clientRuntime).
+export { clientRuntimeExternal, clientRuntimeConfigJson } from "./client";

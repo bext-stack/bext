@@ -26,8 +26,7 @@ export const SQLITE_DIALECT: SqlDialect = {
   escapeIdentifier: (name) => `"${name.replace(/"/g, '""')}"`,
 };
 
-/** Postgres-ready seam (the future steal): `$1..$N`. Not used until bext has a
- *  network PG client; here to prove the abstraction holds. */
+/** Postgres: `$1..$N`. Used by `./pg` (the `/__bext/sdk/pg/*` client). */
 export const POSTGRES_DIALECT: SqlDialect = {
   placeholder: (i) => `$${i + 1}`,
   escapeIdentifier: (name) => `"${name.replace(/"/g, '""')}"`,
@@ -36,6 +35,7 @@ export const POSTGRES_DIALECT: SqlDialect = {
 // --- value wrappers (identifier / raw text) ----------------------------------
 const IDENT = Symbol.for("bext.sql.ident");
 const RAW = Symbol.for("bext.sql.raw");
+const PARAM = Symbol.for("bext.sql.param");
 interface Identifier {
   [IDENT]: true;
   name: string;
@@ -44,11 +44,18 @@ interface RawText {
   [RAW]: true;
   text: string;
 }
+interface BoundParam {
+  [PARAM]: true;
+  value: unknown;
+}
+
+export const SQL_QUERY = Symbol.for("bext.sql.query");
 
 /** A lazily-compiled, composable SQL fragment/query. */
 export class SqlQuery {
-  /** Brand — detected structurally (not `instanceof`) so it survives duplicate
-   *  bundle copies, like the framework's `__bextSignal` convention. */
+  /** Unforgeable symbol brand (survives duplicate bundle copies via
+   *  `Symbol.for`, cannot be forged by `JSON.parse`). */
+  readonly [SQL_QUERY] = true as const;
   readonly _bextSql = true as const;
   constructor(
     readonly strings: readonly string[],
@@ -66,7 +73,7 @@ export class SqlQuery {
 }
 
 function isQuery(v: unknown): v is SqlQuery {
-  return !!v && typeof v === "object" && (v as { _bextSql?: unknown })._bextSql === true;
+  return !!v && typeof v === "object" && (v as Record<symbol, unknown>)[SQL_QUERY] === true;
 }
 
 function buildSql(q: SqlQuery, dialect: SqlDialect, params: unknown[]): string {
@@ -83,6 +90,10 @@ function emitValue(value: unknown, dialect: SqlDialect, params: unknown[]): stri
   if (value && typeof value === "object") {
     if ((value as Partial<Identifier>)[IDENT]) return dialect.escapeIdentifier((value as Identifier).name);
     if ((value as Partial<RawText>)[RAW]) return (value as RawText).text;
+    if ((value as Partial<BoundParam>)[PARAM]) {
+      params.push((value as BoundParam).value);
+      return dialect.placeholder(params.length - 1);
+    }
   }
   if (Array.isArray(value)) {
     // expand `${[1,2,3]}` → "?, ?, ?" for `IN (...)`
@@ -104,6 +115,9 @@ export interface SqlTag {
   id(name: string): Identifier;
   /** Raw, UNescaped text — caller asserts safety (e.g. a fixed `ASC`/`DESC`). */
   raw(text: string): RawText;
+  /** Bind as ONE parameter, even an array (a Postgres `text[]` value or
+   *  `= ANY(${sql.param(ids)})`); a bare `${array}` expands to an IN-list. */
+  param(value: unknown): BoundParam;
   /** Conditionally include a fragment, else nothing. */
   if(cond: unknown, frag: SqlQuery): SqlQuery | RawText;
   /** Join fragments with a separator (e.g. ` AND `, `, `). */
@@ -118,6 +132,7 @@ export const sql: SqlTag = Object.assign(
   {
     id: (name: string): Identifier => ({ [IDENT]: true, name }),
     raw: (text: string): RawText => ({ [RAW]: true, text }),
+    param: (value: unknown): BoundParam => ({ [PARAM]: true, value }),
     if: (cond: unknown, frag: SqlQuery): SqlQuery | RawText => (cond ? frag : EMPTY_RAW),
     join: (frags: readonly SqlQuery[], separator: string): SqlQuery => {
       // Build a synthetic template whose static parts are the separators.

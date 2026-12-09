@@ -1,0 +1,1 @@
+(()=>{"use strict";function d(s){let{rm:a,sm:r}=s;document.querySelectorAll("bext-island[data-component]").forEach((i)=>{let n=i;if(n.__prism||n.__bs_mounted)return;let e=n.dataset.component;if(!e)return;let o=n.dataset.runtime==="signals"?r[e]:a[e];if(!o)return;import(o).then((t)=>{if(t.mount)t.mount()}).catch((t)=>{console.error("[bext]",e,t)})})};return d})()

@@ -1,0 +1,202 @@
+.native-login-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.native-login-actions a,
+.native-login-actions button,
+.native-login-panel button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.native-login-actions a:hover,
+.native-login-actions button:hover,
+.native-login-panel button:hover {
+  border-color: currentColor;
+}
+
+.native-login-code > button:first-of-type {
+  background: var(--native-login-accent, #146bff);
+  color: var(--native-login-accent-text, #fff);
+  border-color: transparent;
+}
+
+.native-login-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  opacity: 0.68;
+}
+
+.native-login-note a {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  text-decoration: underline;
+}
+
+.native-login-panel {
+  display: grid;
+  gap: 14px;
+  margin: 16px 0;
+  padding: 18px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 12px;
+}
+
+.native-login-panel h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.4;
+  color: inherit;
+}
+
+.native-login-panel p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.native-login-methods {
+  display: grid;
+  gap: 8px;
+}
+
+.native-login-code {
+  display: grid;
+  gap: 10px;
+}
+
+.native-login-code input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 20px;
+  letter-spacing: 0.2em;
+}
+
+.native-login-error {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.native-login-password {
+  position: relative;
+  width: 100%;
+}
+
+.native-login-password input {
+  padding-right: 84px !important;
+}
+
+.native-login-toggle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 7px 8px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.native-login-panel [hidden],
+.native-login-actions[hidden],
+.native-login-panel[hidden],
+.native-login-error[hidden] {
+  display: none !important;
+}
+
+.native-login-actions :focus-visible,
+.native-login-panel :focus-visible,
+.native-login-toggle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+.native-login-panel button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.native-login-modal {
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  max-width: 460px;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 24px;
+  border: 1px solid #d8d0bd;
+  border-radius: 20px;
+  background: var(--papier, #fffdf7);
+  color: var(--marine, #102a43);
+  font: inherit;
+  overflow: auto;
+}
+
+.native-login-modal::backdrop {
+  background: #102a4380;
+  backdrop-filter: blur(4px);
+}
+
+.native-login-modal .native-login-panel {
+  border: 0;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.native-login-close {
+  display: block;
+  margin-left: auto;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.native-login-close:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+.native-login-modal .native-login-error[hidden] {
+  display: none !important;
+}

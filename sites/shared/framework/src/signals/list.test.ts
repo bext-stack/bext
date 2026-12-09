@@ -33,7 +33,7 @@ describe("<List> server render", () => {
         }),
       );
     }
-    const html = signalsIsland("App", App);
+    const html = String(signalsIsland("App", App));
     expect(html).toContain("<!--bsList0-->");
     expect(html).toContain("<!--/bsList0-->");
     expect(html).toContain("<li>a</li>");
@@ -50,7 +50,7 @@ describe("<List> server render", () => {
         List({ each: items, render: (x) => h("li", null, x) }),
       );
     }
-    const html = signalsIsland("App", App);
+    const html = String(signalsIsland("App", App));
     expect(html).toContain("<!--bsList0--><!--/bsList0-->");
   });
 
@@ -62,7 +62,7 @@ describe("<List> server render", () => {
         render: (x) => h("span", null, String(x)),
       });
     }
-    const html = signalsIsland("App", App);
+    const html = String(signalsIsland("App", App));
     expect(html).toContain("<span>10</span>");
     expect(html).toContain("<span>20</span>");
   });

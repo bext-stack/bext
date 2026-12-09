@@ -53,3 +53,28 @@ test("other declarations keep the cache", async () => {
   expect(await renderTwice({ dynamic: "auto", revalidate: 60 }, "/p?e=2")).toBe(1);
   expect(routeOptsOutOfLoaderCache(undefined, undefined)).toBe(false);
 });
+
+test("a concurrent render cannot erase the header names another render's loader read", async () => {
+  // Render A's loader reads accept-language, then waits while render B starts. With one
+  // module-level vary set, B's start reset it and A's result was stored under the
+  // header-less anonymous key, so other visitors got A's language variant.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let aCalls = 0;
+  const loaderA = async ({ request }: any) => {
+    aCalls++;
+    const lang = request.headers.get("accept-language") || "none";
+    await gate;
+    return { lang };
+  };
+  const Page = (props: any) => `<p>${props.data.lang ?? props.data.status}</p>`;
+  const envA = () => ({ ...envelope("/langue?x=1"), request: { method: "GET", url: "https://shop.test/langue?x=1", headers: { "accept-language": "de" } } });
+  const a = runRoute({ Page, layouts: [], loader: loaderA, envelope: envA() } as any);
+  const b = runRoute({ Page, layouts: [], loader: async () => ({ status: "b" }), envelope: envelope("/autre?y=1") } as any);
+  await b;
+  release();
+  await a;
+  // A read a header beyond cookie: its result must not be in the anonymous cache.
+  await runRoute({ Page, layouts: [], loader: loaderA, envelope: envA() } as any);
+  expect(aCalls).toBe(2);
+});

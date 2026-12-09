@@ -66,46 +66,24 @@ export type { MountOptions, MountResult } from "./hydrate";
 // (which return strings). `renderSignalsToString` / `wrapSignalsIsland`
 // are the `const` bindings declared above.
 import type { SignalsRenderResult } from "./server";
-import type { Renderable } from "../jsx";
+import type { Renderable, SafeHtml } from "../jsx";
 
 export function signalsIsland(
   name: string,
   Component: (props: any) => Renderable,
   props: any = {},
   opts?: { lazy?: "visible" | "idle" | "interaction" },
-): string {
+): SafeHtml {
   const result = renderSignalsToString(Component, props);
   return wrapSignalsIsland(name, result, opts);
 }
 
-// ── Resumability ("use resumable") — Qwik-style: the client NEVER re-runs the
-//    component. Server serializes signal values + marker map; the resume runtime
-//    reconstructs signals + wires markers + lazily resolves handlers. Opt-in.
-import * as resumableMod from "./resumable";
-export const __rsig = resumableMod.__rsig;
-export const __rcomp = resumableMod.__rcomp;
-export const __rread = resumableMod.__rread;
-export const __rhref = resumableMod.__rhref;
-export const renderResumableToString = resumableMod.renderResumableToString;
-export const wrapResumableIsland = resumableMod.wrapResumableIsland;
-export const resumeIsland = resumableMod.resumeIsland;
-export type { ResumeState, ResumableRenderResult, ResumeModule } from "./resumable";
-
-/** SSR a "use resumable" component into a resumable `<bext-island>` host (HTML +
- *  a serialized state container). The component runs ONCE here, on the server.
- *  Pass `{ lazy: true }` to defer the island bundle download to the first
- *  interaction (zero island JS on load; the loader replays the event). */
-export function resumableIsland(
-  name: string,
-  Component: (props: any) => Renderable,
-  props: any = {},
-  opts: { lazy?: boolean } = {},
-): string {
-  return wrapResumableIsland(name, renderResumableToString(Component, props), opts.lazy);
-}
-
 // Re-export of the hydration entry shape — useful for callers writing
 // custom mount loops (e.g. lazy-mount on intersect).
+//
+// Note: experimental Qwik-style resumability ("use resumable") was moved out
+// of this product barrel to `@bext-stack/framework/experimental/resumable`
+// (see plan/adr-reactive-core.md, CLI-05).
 export type SignalsHydrate = (
   root: HTMLElement,
   Component: (props: any) => string,

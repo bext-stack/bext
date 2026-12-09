@@ -18,8 +18,106 @@
 //   // …or clear it: session.clearCookie()
 
 // ===========================================================================
-// Pure-JS SHA-256 + HMAC (no node:crypto, no WebCrypto — isolate-safe)
+// SHA-256 + HMAC-SHA256 — tiered native Rust offload with pure-JS fallback
+//
+//   Tier 1: globalThis.__bextCrypto{Sha256,HmacSha256}Bytes  (zero-copy V8)
+//   Tier 2: globalThis.__bextCrypto{Sha256,HmacSha256}       (base64 V8 bridge, <=15 MiB)
+//   Tier 3: pure-JS FIPS 180-4 / RFC 2104 fallback           (Bun tests, QuickJS, or error)
 // ===========================================================================
+
+interface BextNativeCryptoGlobals {
+  __bextCryptoSha256Bytes?: (data: Uint8Array) => Uint8Array;
+  __bextCryptoHmacSha256Bytes?: (key: Uint8Array, data: Uint8Array) => Uint8Array;
+  __bextCryptoSha256?: (dataB64: string) => string;
+  __bextCryptoHmacSha256?: (keyB64: string, dataB64: string) => string;
+}
+
+// Production bext-server Tier 2 bridge enforces a 16 MiB base64 payload limit.
+const TIER2_MAX_BYTES = 15 * 1024 * 1024;
+const B64_CHUNK_SIZE = 0x2000; // 8192 bytes — safe on V8, JSC, and QuickJS call stacks
+
+const B64_STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_STD_INV = new Int16Array(128).fill(-1);
+for (let i = 0; i < B64_STD.length; i++) B64_STD_INV[B64_STD.charCodeAt(i)] = i;
+
+// Distinguish real Node/Bun Buffer from BextBuffer shim (which ignores byteOffset on ArrayBuffer).
+function hasNativeBuffer(): boolean {
+  return typeof Buffer === "function" && typeof (Buffer as unknown as { allocUnsafeSlow?: unknown }).allocUnsafeSlow === "function";
+}
+
+function toBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  if (hasNativeBuffer()) {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  }
+  if (typeof btoa === "function") {
+    if (bytes.length <= B64_CHUNK_SIZE) {
+      return btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
+    }
+    const chunks: string[] = [];
+    for (let i = 0; i < bytes.length; i += B64_CHUNK_SIZE) {
+      chunks.push(
+        String.fromCharCode.apply(
+          null,
+          bytes.subarray(i, Math.min(i + B64_CHUNK_SIZE, bytes.length)) as unknown as number[],
+        ),
+      );
+    }
+    return btoa(chunks.join(""));
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    parts.push(
+      B64_STD[b0 >> 2] +
+        B64_STD[((b0 & 3) << 4) | (b1 >> 4)] +
+        (i + 1 < bytes.length ? B64_STD[((b1 & 15) << 2) | (b2 >> 6)] : "=") +
+        (i + 2 < bytes.length ? B64_STD[b2 & 63] : "="),
+    );
+  }
+  return parts.join("");
+}
+
+function fromBase64(str: string): Uint8Array {
+  if (str.length === 0) return new Uint8Array(0);
+  if (typeof atob === "function") {
+    const bin = atob(str);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  if (hasNativeBuffer()) {
+    if (str.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(str)) {
+      throw new Error("Invalid base64");
+    }
+    const b = Buffer.from(str, "base64");
+    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  }
+  const clean = str.replace(/=+$/, "");
+  if (clean.length % 4 === 1) throw new Error("Invalid base64");
+  const outLen = Math.floor((clean.length * 3) / 4);
+  const out = new Uint8Array(outLen);
+  let j = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = clean.charCodeAt(i) < 128 ? B64_STD_INV[clean.charCodeAt(i)] : -1;
+    const c1 = clean.charCodeAt(i + 1) < 128 ? B64_STD_INV[clean.charCodeAt(i + 1)] : -1;
+    if (c0 < 0 || c1 < 0) throw new Error("Invalid base64");
+    out[j++] = (c0 << 2) | (c1 >> 4);
+    if (i + 2 < clean.length) {
+      const c2 = clean.charCodeAt(i + 2) < 128 ? B64_STD_INV[clean.charCodeAt(i + 2)] : -1;
+      if (c2 < 0) throw new Error("Invalid base64");
+      out[j++] = ((c1 & 15) << 4) | (c2 >> 2);
+      if (i + 3 < clean.length) {
+        const c3 = clean.charCodeAt(i + 3) < 128 ? B64_STD_INV[clean.charCodeAt(i + 3)] : -1;
+        if (c3 < 0) throw new Error("Invalid base64");
+        out[j++] = ((c2 & 3) << 6) | c3;
+      }
+    }
+  }
+  return out;
+}
 
 // prettier-ignore
 const K = new Uint32Array([
@@ -37,7 +135,7 @@ function rotr(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
 }
 
-function sha256(data: Uint8Array): Uint8Array {
+function sha256Pure(data: Uint8Array): Uint8Array {
   const len = data.length;
   const bitLen = len * 8;
   const withOne = len + 1;
@@ -82,6 +180,30 @@ function sha256(data: Uint8Array): Uint8Array {
   return out;
 }
 
+function sha256(data: Uint8Array): Uint8Array {
+  const g = globalThis as unknown as BextNativeCryptoGlobals;
+  if (typeof g.__bextCryptoSha256Bytes === "function") {
+    try {
+      const out = g.__bextCryptoSha256Bytes(data);
+      if (out instanceof Uint8Array && out.length === 32) return out;
+    } catch {
+      // Fall through to Tier 2 / Tier 3
+    }
+  }
+  if (typeof g.__bextCryptoSha256 === "function" && data.length <= TIER2_MAX_BYTES) {
+    try {
+      const b64 = g.__bextCryptoSha256(toBase64(data));
+      if (typeof b64 === "string") {
+        const out = fromBase64(b64);
+        if (out.length === 32) return out;
+      }
+    } catch {
+      // Fall through to Tier 3
+    }
+  }
+  return sha256Pure(data);
+}
+
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
   const o = new Uint8Array(a.length + b.length);
   o.set(a);
@@ -89,9 +211,9 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
   return o;
 }
 
-function hmacSha256(key: Uint8Array, msg: Uint8Array): Uint8Array {
+function hmacSha256Pure(key: Uint8Array, msg: Uint8Array): Uint8Array {
   const block = 64;
-  let k = key.length > block ? sha256(key) : key;
+  let k = key.length > block ? sha256Pure(key) : key;
   if (k.length < block) {
     const kk = new Uint8Array(block);
     kk.set(k);
@@ -103,7 +225,35 @@ function hmacSha256(key: Uint8Array, msg: Uint8Array): Uint8Array {
     ipad[i] = k[i] ^ 0x36;
     opad[i] = k[i] ^ 0x5c;
   }
-  return sha256(concat(opad, sha256(concat(ipad, msg))));
+  return sha256Pure(concat(opad, sha256Pure(concat(ipad, msg))));
+}
+
+function hmacSha256(key: Uint8Array, msg: Uint8Array): Uint8Array {
+  const g = globalThis as unknown as BextNativeCryptoGlobals;
+  if (typeof g.__bextCryptoHmacSha256Bytes === "function") {
+    try {
+      const out = g.__bextCryptoHmacSha256Bytes(key, msg);
+      if (out instanceof Uint8Array && out.length === 32) return out;
+    } catch {
+      // Fall through to Tier 2 / Tier 3
+    }
+  }
+  if (
+    typeof g.__bextCryptoHmacSha256 === "function" &&
+    key.length <= TIER2_MAX_BYTES &&
+    msg.length <= TIER2_MAX_BYTES
+  ) {
+    try {
+      const b64 = g.__bextCryptoHmacSha256(toBase64(key), toBase64(msg));
+      if (typeof b64 === "string") {
+        const out = fromBase64(b64);
+        if (out.length === 32) return out;
+      }
+    } catch {
+      // Fall through to Tier 3
+    }
+  }
+  return hmacSha256Pure(key, msg);
 }
 
 // --- base64url + utf8 ------------------------------------------------------
@@ -113,17 +263,7 @@ const B64INV: Record<string, number> = {};
 for (let i = 0; i < B64.length; i++) B64INV[B64[i]] = i;
 
 function b64urlEncode(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i];
-    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
-    out += B64[b0 >> 2];
-    out += B64[((b0 & 3) << 4) | (b1 >> 4)];
-    if (i + 1 < bytes.length) out += B64[((b1 & 15) << 2) | (b2 >> 6)];
-    if (i + 2 < bytes.length) out += B64[b2 & 63];
-  }
-  return out;
+  return toBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 function b64urlDecode(str: string): Uint8Array {
@@ -191,6 +331,9 @@ export interface Signer {
 }
 
 export function createSigner(secret: string): Signer {
+  if (!secret || secret.trim().length === 0) {
+    throw new Error("createSigner requires a non-empty secret");
+  }
   const key = ENC.encode(secret);
   return {
     sign(payload) {
@@ -207,7 +350,7 @@ export function createSigner(secret: string): Signer {
 // ===========================================================================
 
 export function parseCookies(header: string | null | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   if (!header) return out;
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
@@ -234,8 +377,19 @@ export interface CookieOptions {
 }
 
 export function serializeCookie(name: string, value: string, opts: CookieOptions = {}): string {
+  const UNSAFE_COOKIE_ATTR = /[\r\n;]/;
+  if (!name || UNSAFE_COOKIE_ATTR.test(name) || /[=\s]/.test(name)) {
+    throw new Error(`Invalid cookie name: "${name}"`);
+  }
+  const path = opts.path ?? "/";
+  if (UNSAFE_COOKIE_ATTR.test(path)) {
+    throw new Error("Invalid cookie Path");
+  }
+  if (opts.domain && UNSAFE_COOKIE_ATTR.test(opts.domain)) {
+    throw new Error("Invalid cookie Domain");
+  }
   let s = `${name}=${encodeURIComponent(value)}`;
-  s += `; Path=${opts.path ?? "/"}`;
+  s += `; Path=${path}`;
   if (opts.maxAge !== undefined) s += `; Max-Age=${Math.floor(opts.maxAge)}`;
   if (opts.domain) s += `; Domain=${opts.domain}`;
   s += `; SameSite=${opts.sameSite ?? "Lax"}`;
@@ -298,8 +452,9 @@ export function createSession<T extends Record<string, unknown>>(opts: SessionOp
     } catch {
       return null;
     }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
     const now = Math.floor(Date.now() / 1000);
-    if (typeof body.exp === "number" && now > body.exp) return null;
+    if (typeof body.exp !== "number" || !Number.isFinite(body.exp) || now > body.exp) return null;
     const { iat, exp, ...rest } = body;
     return rest as T;
   };
@@ -342,11 +497,10 @@ export function createSession<T extends Record<string, unknown>>(opts: SessionOp
 export function randomToken(byteLength = 32): string {
   const bytes = new Uint8Array(byteLength);
   const c = (globalThis as any).crypto;
-  if (c && typeof c.getRandomValues === "function") {
-    c.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < byteLength; i++) bytes[i] = Math.floor(Math.random() * 256);
+  if (!c || typeof c.getRandomValues !== "function") {
+    throw new Error("Cryptographic randomness (crypto.getRandomValues) is unavailable");
   }
+  c.getRandomValues(bytes);
   return b64urlEncode(bytes);
 }
 

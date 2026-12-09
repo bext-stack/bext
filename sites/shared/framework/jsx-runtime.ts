@@ -41,3 +41,4 @@ function jsx(tag: any, props: any, _key?: any): string {
 }
 
 export { jsx, jsx as jsxs, Fragment };
+export type { JSX } from "./src/jsx-types";

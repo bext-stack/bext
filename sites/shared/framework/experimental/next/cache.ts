@@ -6,7 +6,7 @@
  * In production (bext-server), triggers ISR tag-based invalidation.
  */
 
-export { revalidatePath, revalidateTag } from "../helpers";
+export { revalidatePath, revalidateTag } from "../../src/helpers";
 
 /** unstable_cache — stub that just calls the function directly. */
 export function unstable_cache<T>(

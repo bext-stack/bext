@@ -59,16 +59,25 @@ interface PermBearer {
 
 /** True if the user holds ANY of the given roles. Reads `user.role` and/or
  *  `user.roles`. Null/undefined user → false (never throws). */
+function effectiveRoles(user: RoleBearer): string[] {
+  const out: string[] = [];
+  if (user.role != null) out.push(user.role);
+  if (Array.isArray(user.roles)) {
+    for (const r of user.roles) if (!out.includes(r)) out.push(r);
+  }
+  return out;
+}
+
 export function hasRole(user: RoleBearer | null | undefined, ...roles: string[]): boolean {
   if (!user) return false;
-  const set = user.roles ?? (user.role != null ? [user.role] : []);
+  const set = effectiveRoles(user);
   return roles.some((r) => set.includes(r));
 }
 
 /** True only if the user holds EVERY given role. */
 export function hasAllRoles(user: RoleBearer | null | undefined, roles: string[]): boolean {
   if (!user) return false;
-  const set = user.roles ?? (user.role != null ? [user.role] : []);
+  const set = effectiveRoles(user);
   return roles.every((r) => set.includes(r));
 }
 
@@ -118,15 +127,15 @@ export interface Gate<U> {
 }
 
 export function defineGate<U>(abilities: Record<string, AbilityFn<U>> = {}, options: GateOptions<U> = {}): Gate<U> {
-  const registry: Record<string, AbilityFn<U>> = { ...abilities };
+  const registry: Record<string, AbilityFn<U>> = Object.assign(Object.create(null), abilities);
 
   const allows = (user: U | null, ability: string, ...args: unknown[]): boolean => {
     if (options.before) {
       const decided = options.before(user, ability, args);
       if (typeof decided === "boolean") return decided;
     }
-    const fn = registry[ability];
-    if (!fn) return false; // deny unknown abilities (fail closed)
+    const fn = Object.hasOwn(registry, ability) ? registry[ability] : undefined;
+    if (typeof fn !== "function") return false; // deny unknown abilities (fail closed)
     return fn(user, ...args) === true;
   };
 

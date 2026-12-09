@@ -46,17 +46,19 @@ export default function Page() {
 | `@bext-stack/framework/form` | `Form`, `FORM_CLIENT_RUNTIME` for server-action forms with PE |
 | `@bext-stack/framework/multipart` | `parseMultipart`, `MultipartFormData`, `MultipartFile` — V8-runnable parser for `multipart/form-data` |
 | `@bext-stack/framework/multipart-streaming` | `parseMultipartFromFile` — chunk-based parser for very-large multipart bodies; reads via V8 bridge natives |
-| `@bext-stack/framework/signals` | `signal`, `computed`, `effect`, `batch`, `signalsIsland` |
-| `@bext-stack/framework/signals/jsx-runtime` | JSX adapter for `"use signals"` files (with resumability markers) |
+| `@bext-stack/framework/signals` | **Sole supported reactive core:** `signal`, `computed`, `effect`, `batch`, `signalsIsland` |
+| `@bext-stack/framework/signals/jsx-runtime` | JSX adapter for `"use signals"` files (fine-grained DOM markers) |
 | `@bext-stack/framework/signals/hydrate` | `hydrateSignalsIsland` — pick up server DOM + attach reactivity |
 | `@bext-stack/framework/island` | `island(name, props, fallback)` for client-hydrated components |
 | `@bext-stack/framework/client` | `clientRuntime`, `clientRuntimeBody` (SPA navigation, prefetch, view-transitions) |
 | `@bext-stack/framework/page-lifecycle` | Opt-in lifecycle for classic page scripts in persistent shells |
 | `@bext-stack/framework/serve` | Standalone Bun server (alternative to bext-server's PRISM dispatcher) |
-| `@bext-stack/framework/react` | React SSR adapter (peer dep: `react`, `react-dom`) |
-| `@bext-stack/framework/solid` | Solid SSR adapter (peer dep: `solid-js`) |
-| `@bext-stack/framework/preact` | Preact SSR adapter (peer dep: `preact`, `preact-render-to-string`) |
-| `@bext-stack/framework/next/*` | Next.js compat shims (`next/link`, `next/image`, `next/navigation`, …) |
+| `@bext-stack/framework/experimental/resumable` | *(Experimental)* Qwik-style `"use resumable"` runtime (see `plan/adr-reactive-core.md`) |
+| `@bext-stack/framework/experimental/cells` | *(Experimental)* Stateful cells authoring & browser client (`./experimental/cells/client`) |
+| `@bext-stack/framework/experimental/react` | *(Experimental)* React SSR adapter (`./experimental/island-react` for partial hydration) |
+| `@bext-stack/framework/experimental/solid` | *(Experimental)* Solid SSR adapter (peer dep: `solid-js`) |
+| `@bext-stack/framework/experimental/preact` | *(Experimental)* Preact SSR adapter (peer dep: `preact`, `preact-render-to-string`) |
+| `@bext-stack/framework/experimental/next/*` | *(Experimental)* Next.js compat shims (`next/link`, `next/image`, `next/navigation`, …) |
 
 ## Source-form distribution
 

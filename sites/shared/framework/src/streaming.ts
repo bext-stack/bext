@@ -30,7 +30,8 @@
 //
 //  No fiber tree, no reconciliation. Just async generators.
 
-import { asAsyncIterable, h, SafeHtml, type Renderable } from "./jsx";
+import { asAsyncIterable, Fragment, h, SafeHtml, type Renderable } from "./jsx";
+import { SUSPENSE_RUNTIME_JS } from "./runtime-assets/generated/manifest";
 
 type PendingBoundary = {
   id: number;
@@ -95,25 +96,27 @@ export function Suspense(props: { fallback?: Renderable; children?: Renderable }
 
   // Anything that isn't a primitive may suspend. Materialize the
   // streaming path: emit placeholder, queue real content for later.
+  // Wrap children and fallback through Fragment so plain string values
+  // (e.g. untrusted text or mixed arrays `[text, <Async />]`) are
+  // HTML-escaped while SafeHtml / async children pass through intact.
   const state = suspenseState();
   const id = ++state.counter;
-  const realChildrenIter = asAsyncIterable(children);
+  const realChildrenIter = asAsyncIterable(Fragment({ children }));
   state.pending.push({ id, realChildrenIter });
 
   // Inline placeholder. The fallback is itself rendered through
   // asAsyncIterable so async fallbacks are fine (rare but allowed).
   return (async function* () {
     yield `<bext-suspense data-id="${id}">`;
-    for await (const chunk of asAsyncIterable(fallback)) yield chunk;
+    for await (const chunk of asAsyncIterable(Fragment({ children: fallback }))) yield chunk;
     yield `</bext-suspense>`;
   })();
 }
 
 /** Inline client-side runtime that swaps suspense placeholders with
- *  resolved real-content templates as they arrive. ~150 bytes; appended
- *  to the streaming response body once (typically right after the
- *  opening `<body>` so subsequent swap()`s find the function defined). */
-export const SUSPENSE_CLIENT_RUNTIME = `<script>window.__bextSuspense={swap:function(id){var p=document.querySelector('bext-suspense[data-id="'+id+'"]'),t=document.querySelector('template[data-suspense-real="'+id+'"]');if(p&&t)p.replaceWith(t.content.cloneNode(true))}};</script>`;
+ *  resolved real-content templates as they arrive. Bundled from
+ *  `./runtime-assets/suspense.client.ts`. */
+export const SUSPENSE_CLIENT_RUNTIME = `<script>${SUSPENSE_RUNTIME_JS}</script>`;
 
 /** Evaluate a component tree ONCE and classify it: a fully-rendered sync
  *  string (the FAST PATH — zero async generators, zero microtasks) or an
@@ -226,11 +229,25 @@ async function* streamRoot(root: Renderable, state: SuspenseState): AsyncIterabl
     wake = undefined;
     notify?.();
   };
+  const activeIters = new Set<AsyncIterator<string>>();
   const start = (b: PendingBoundary): void => {
     pending++;
     (async () => {
+      const iter = b.realChildrenIter[Symbol.asyncIterator]();
+      activeIters.add(iter);
       let body = "";
-      for await (const chunk of b.realChildrenIter) body += chunk;
+      try {
+        while (!closed) {
+          const step = await iter.next();
+          if (step.done || closed) break;
+          body += step.value;
+        }
+      } finally {
+        activeIters.delete(iter);
+        if (closed) {
+          try { await iter.return?.(); } catch {}
+        }
+      }
       return body;
     })().then(
       body => complete({ ok: true, id: b.id, body }),
@@ -248,14 +265,21 @@ async function* streamRoot(root: Renderable, state: SuspenseState): AsyncIterabl
       pending--;
       if (!result.ok) throw result.error;
       const { id, body } = result;
+      // Neutralize closing </template> so content inside the resolved subtree
+      // cannot prematurely terminate the out-of-order swap template.
+      const safeBody = body.replace(/<\/template/gi, "&lt;/template");
       // Keep the template and its commit together: one IPC frame/compression
       // flush per reveal, with no added wait for other boundaries.
-      yield `<template data-suspense-real="${id}">${body}</template><script>__bextSuspense.swap(${id})</script>`;
+      yield `<template data-suspense-real="${id}">${safeBody}</template><script>__bextSuspense.swap(${id})</script>`;
       for (const b of _drainPending(state)) start(b);
     }
   } finally {
     closed = true;
     ready = [];
+    for (const iter of activeIters) {
+      try { void iter.return?.(); } catch {}
+    }
+    activeIters.clear();
     // Late completions remain observed, but cannot retain output in a stream
     // the consumer has abandoned. Native request cancellation stops its I/O.
     state.pending = [];

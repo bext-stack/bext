@@ -53,7 +53,7 @@ describe("nested unkeyed inside keyed", () => {
         }),
       );
     }
-    const html = signalsIsland("App", App);
+    const html = String(signalsIsland("App", App));
     // Outer keyed markers.
     expect(html).toContain("<!--bsI0:a-->");
     expect(html).toContain("<!--bsI0:b-->");

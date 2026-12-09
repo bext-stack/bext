@@ -360,12 +360,12 @@ function makeObject<S extends Shape>(shape: S, opts: { strict?: string | boolean
       const childPath = path ? `${path}.${key}` : key;
       const r = shape[key]._run(rec[key], childPath);
       if (r.ok) {
-        if (r.value !== undefined || key in rec) out[key] = r.value;
+        if (r.value !== undefined || Object.hasOwn(rec, key)) out[key] = r.value;
       } else issues.push(...r.issues);
     }
     if (opts.strict) {
       for (const key of Object.keys(rec)) {
-        if (!(key in shape)) issues.push({ path: path ? `${path}.${key}` : key, message: opts.strict === true ? "Unknown field" : opts.strict, code: "unknown" });
+        if (!Object.hasOwn(shape, key)) issues.push({ path: path ? `${path}.${key}` : key, message: opts.strict === true ? "Unknown field" : opts.strict, code: "unknown" });
       }
     }
     return issues.length ? { ok: false, issues } : { ok: true, value: out as ObjectOutput<S> };
@@ -404,10 +404,10 @@ export const v = {
 /** Flatten a FormData / URLSearchParams into a plain object. Repeated keys
  *  collapse into arrays; File values pass through untouched. */
 export function formToObject(fd: FormData | URLSearchParams): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = Object.create(null);
   const iter = (fd as any).entries ? (fd as any).entries() : [];
   for (const [k, val] of iter) {
-    if (k in out) {
+    if (Object.hasOwn(out, k)) {
       const cur = out[k];
       if (Array.isArray(cur)) cur.push(val);
       else out[k] = [cur, val];
@@ -467,15 +467,18 @@ export async function validate<S extends Validator<any>>(
 /** Collapse an error list into `{ field: firstMessage }` — the shape a form
  *  page renders next to each input. Later duplicates for a field are dropped. */
 export function errorsByField(errors: FieldError[] | null | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const e of errors ?? []) if (!(e.path in out)) out[e.path] = e.message;
+  const out: Record<string, string> = Object.create(null);
+  for (const e of errors ?? []) if (!Object.hasOwn(out, e.path)) out[e.path] = e.message;
   return out;
 }
 
 /** Every message per field (use when a field can report multiple problems). */
 export function errorsByFieldAll(errors: FieldError[] | null | undefined): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const e of errors ?? []) (out[e.path] ??= []).push(e.message);
+  const out: Record<string, string[]> = Object.create(null);
+  for (const e of errors ?? []) {
+    if (!Object.hasOwn(out, e.path)) out[e.path] = [];
+    out[e.path].push(e.message);
+  }
   return out;
 }
 

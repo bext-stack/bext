@@ -1,0 +1,9 @@
+{
+  "note": "cachedLoader uses found when the check landed (M-J6, 05/12/2026). Each wraps a CMS page loader that also resolves the signed-in editor (resolveFrontendEditor), with ttl 0.001 s so the cache holds an entry about 1 ms. Fix: take the editor lookup out of the wrapped loader (or drop the wrapper), then remove the line. Never add lines.",
+  "findings": [
+    { "path": "sites/agence-concept-prism/src/lib/cms-public.tsx", "signal": "auth", "reason": "editor context inside the wrapped loader, ttl 1 ms" },
+    { "path": "sites/bee-com-prism/src/lib/cms-public.tsx", "signal": "auth", "reason": "editor context inside the wrapped loader, ttl 1 ms" },
+    { "path": "sites/crozon-morgat-prism/src/lib/cms-public.tsx", "signal": "auth", "reason": "editor context inside the wrapped loader, ttl 1 ms" },
+    { "path": "sites/tatreaux-cms/src/lib/cms-public.tsx", "signal": "auth", "reason": "editor context inside the wrapped loader, ttl 1 ms" }
+  ]
+}

@@ -101,4 +101,4 @@ export function useSelectedLayoutSegments(): string[] {
 }
 
 // Re-export for Next.js compatibility (from lightweight helpers, not serve.ts)
-export { redirect, notFound, revalidatePath, revalidateTag } from "../helpers";
+export { redirect, notFound, revalidatePath, revalidateTag } from "../../src/helpers";

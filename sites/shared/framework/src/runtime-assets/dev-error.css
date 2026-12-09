@@ -1,0 +1,70 @@
+body {
+  font-family: system-ui, sans-serif;
+  margin: 0;
+  background: #0a0a0a;
+  color: #fafafa;
+  display: flex;
+  justify-content: center;
+  padding: 4rem 2rem;
+}
+
+.card {
+  max-width: 700px;
+  width: 100%;
+}
+
+.badge {
+  display: inline-block;
+  background: #ef4444;
+  color: white;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  margin-bottom: 1rem;
+  letter-spacing: 0.02em;
+}
+
+h1 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  margin: 0.5rem 0;
+  color: #fafafa;
+}
+
+.path {
+  color: #a1a1aa;
+  font-size: 0.875rem;
+  margin-bottom: 1.5rem;
+}
+
+.message {
+  background: #18181b;
+  border: 1px solid #27272a;
+  border-radius: 8px;
+  padding: 1.25rem;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: #fca5a5;
+  word-break: break-word;
+}
+
+.stack {
+  background: #18181b;
+  border: 1px solid #27272a;
+  border-radius: 8px;
+  padding: 1rem;
+  margin-top: 1rem;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.75rem;
+  line-height: 1.8;
+  color: #71717a;
+  overflow-x: auto;
+}
+
+.footer {
+  margin-top: 2rem;
+  font-size: 0.75rem;
+  color: #52525b;
+}

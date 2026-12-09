@@ -21,7 +21,7 @@
  * @see https://docs.bext.dev/prism
  */
 
-import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, existsSync, unlinkSync } from "fs";
+import { readFileSync, writeFileSync, readdirSync, statSync, realpathSync, mkdirSync, existsSync, unlinkSync } from "fs";
 import { resolve, join, dirname } from "path";
 import { buildCSS } from "./tailwind";
 import { injectRouteCss } from "./route-css";
@@ -33,8 +33,14 @@ import {
 } from "./inspect";
 import { gzipSync } from "zlib";
 import { decodeRouteResult } from "./prism-response";
+import { firstMatch, specificityCmp } from "./prism-match";
 import type { RouteResult } from "./prism-runtime";
 import { Redirect, NotFound } from "./helpers";
+import {
+  CLASSIC_ISLAND_LOADER_JS,
+  DEV_ERROR_CSS,
+  DEV_ISLAND_LOADER_FN,
+} from "./runtime-assets/generated/manifest";
 
 // ── Public API ──────────────────────────────────────────────────────────────
 
@@ -102,6 +108,7 @@ function isNotFoundLike(error: any): boolean {
 export function revalidatePath(path: string) {
   ssrCache.delete(path);
   htmlCache.delete(path);
+  fastCache.delete(path);
   depCache.clear(); // force dep rescan
 }
 
@@ -111,6 +118,7 @@ export function revalidateTag(_tag: string) {
   // bext-server's ISR handles tag-based invalidation natively.
   ssrCache.clear();
   htmlCache.clear();
+  fastCache.clear();
   depCache.clear();
 }
 
@@ -474,59 +482,15 @@ function discoverPages(): PageInfo[] {
     } catch {}
   }
   walk(APP_DIR, "");
-  // Sort: static routes first, then dynamic, then catch-all (most specific first)
-  pages.sort((a, b) => {
-    if (a.isCatchAll !== b.isCatchAll) return a.isCatchAll ? 1 : -1;
-    if (a.isDynamic !== b.isDynamic) return a.isDynamic ? 1 : -1;
-    return 0;
-  });
+  // Canonical segment-by-segment specificity ordering (matches bext-core).
+  pages.sort((a, b) => specificityCmp(a.routePath, b.routePath));
   return pages;
 }
 
 /** Match a request path against discovered pages. */
 function matchRoute(path: string, pages: PageInfo[]): { page: PageInfo; params: Record<string, string> } | null {
-  for (const page of pages) {
-    if (!page.isDynamic && page.routePath === path) return { page, params: {} };
-  }
-  for (const page of pages) {
-    if (!page.isDynamic) continue;
-    const params = matchDynamic(path, page.routePath);
-    if (params) return { page, params };
-  }
-  return null;
-}
-
-function matchDynamic(path: string, pattern: string): Record<string, string> | null {
-  const pathParts = path.split("/").filter(Boolean);
-  const patternParts = pattern.split("/").filter(Boolean);
-
-  const params: Record<string, string> = {};
-  for (let i = 0; i < patternParts.length; i++) {
-    const pp = patternParts[i];
-    // Optional catch-all: [[...slug]] matches zero or more segments
-    if (pp.startsWith("[[...") && pp.endsWith("]]")) {
-      const paramName = pp.slice(5, -2);
-      params[paramName] = pathParts.slice(i).join("/") || "";
-      return params;
-    }
-    // Catch-all: [...slug] matches one or more remaining segments
-    if (pp.startsWith("[...") && pp.endsWith("]")) {
-      if (i >= pathParts.length) return null; // must match at least one segment
-      const paramName = pp.slice(4, -1);
-      params[paramName] = pathParts.slice(i).join("/");
-      return params;
-    }
-    // Dynamic segment: [id]
-    if (pp.startsWith("[") && pp.endsWith("]")) {
-      if (i >= pathParts.length) return null;
-      params[pp.slice(1, -1)] = pathParts[i];
-    } else {
-      if (i >= pathParts.length || pp !== pathParts[i]) return null;
-    }
-  }
-  // Exact length match (unless catch-all handled it above)
-  if (pathParts.length !== patternParts.length) return null;
-  return params;
+  const matched = firstMatch(path, pages, (p) => p.routePath);
+  return matched ? { page: matched.route, params: matched.params } : null;
 }
 
 // ── Middleware ───────────────────────────────────────────────────────────────
@@ -695,18 +659,20 @@ function extractMetadata(pagePath: string): PageMetadata | null {
 
 function injectMetadata(html: string, meta: PageMetadata): string {
   if (meta.title) {
+    const safeTitle = escHtml(meta.title);
     // Replace existing <title> or inject before </head>
     if (html.includes("<title>")) {
-      html = html.replace(/<title>[^<]*<\/title>/, `<title>${escHtml(meta.title)}</title>`);
+      html = html.replace(/<title>[^<]*<\/title>/, () => `<title>${safeTitle}</title>`);
     } else {
-      html = html.replace("</head>", `<title>${escHtml(meta.title)}</title>\n</head>`);
+      html = html.replace("</head>", () => `<title>${safeTitle}</title>\n</head>`);
     }
   }
   if (meta.description) {
+    const safeDesc = escHtml(meta.description);
     if (html.includes('name="description"')) {
-      html = html.replace(/(<meta[^>]*name="description"[^>]*content=")[^"]*"/, `$1${escHtml(meta.description)}"`);
+      html = html.replace(/(<meta[^>]*name="description"[^>]*content=")[^"]*"/, (_m, p1) => `${p1}${safeDesc}"`);
     } else {
-      html = html.replace("</head>", `<meta name="description" content="${escHtml(meta.description)}" />\n</head>`);
+      html = html.replace("</head>", () => `<meta name="description" content="${safeDesc}" />\n</head>`);
     }
   }
   return html;
@@ -730,7 +696,7 @@ function parseCookies(header: string): Record<string, string> {
 // Redirects `next/*` imports to PRISM's shim implementations.
 // This lets existing Next.js components work without modification.
 
-const NEXT_SHIM_DIR = resolve(dirname(new URL(import.meta.url).pathname), "next");
+const NEXT_SHIM_DIR = resolve(dirname(new URL(import.meta.url).pathname), "../experimental/next");
 
 const NEXT_SHIMS: Record<string, string> = {
   "next/link": NEXT_SHIM_DIR + "/link.tsx",
@@ -1399,9 +1365,8 @@ async function compilePage(
     : `(__PageMod.default ?? __PageMod)`;
 
   // Inline the island loader script that runRoute injects on pages that
-  // emitted any <bext-island> elements. Mirrors `ISLAND_LOADER_SCRIPT` in
-  // `crates/bext-server/src/ssr_pipeline/prism.rs:3032`.
-  const islandLoaderHtml = `<script>(function(){var seen={};function load(name){if(seen[name])return;seen[name]=1;var s=document.createElement('script');s.src='/islands/'+name+'.js';document.head.appendChild(s);}document.querySelectorAll('bext-island[data-component]').forEach(function(el){load(el.dataset.component);});})();</script>`;
+  // emitted any <bext-island> elements. Bundled from `./runtime-assets/classic-island-loader.client.ts`.
+  const islandLoaderHtml = `<script>${CLASSIC_ISLAND_LOADER_JS}</script>`;
 
   const entry = `${imports}
 globalThis.__bextPrismRender_${key} = async function(envelopeJson) {
@@ -1884,27 +1849,9 @@ function getIslandInjection(html: string): string {
   for (const [name, url] of signalIslandManifest) sigManifest[name] = url;
 
   // The loader imports each island module and calls mount().
-  // mount() is idempotent — it skips already-mounted elements (el.__prism
-  // or el.__bs_mounted). After SPA navigation, mount() is called again
-  // to hydrate new islands.
-  return `<script type="module">
-(function(){
-var rm=${JSON.stringify(reactManifest)};
-var sm=${JSON.stringify(sigManifest)};
-document.querySelectorAll("bext-island[data-component]").forEach(function(el){
-  if(el.__prism||el.__bs_mounted)return;
-  var n=el.dataset.component,rt=el.dataset.runtime;
-  var u=(rt==="signals")?sm[n]:rm[n];
-  if(!u)return;
-  function go(){import(u).then(function(mod){if(mod.mount)mod.mount()}).catch(function(e){console.error("[bext:island]",n,e)})}
-  var lazy=el.dataset.lazy;
-  if(lazy==="visible"&&"IntersectionObserver"in window){
-    new IntersectionObserver(function(es,io){es.forEach(function(e){if(e.isIntersecting){io.disconnect();go()}})},{rootMargin:"200px"}).observe(el);
-  }else if(lazy==="idle"&&"requestIdleCallback"in window){requestIdleCallback(go)}
-  else{go()}
-});
-})();
-</script>`;
+  // Bundled from `./runtime-assets/dev-island-loader.client.ts`.
+  const cfg = JSON.stringify({ rm: reactManifest, sm: sigManifest }).replace(/</g, "\\u003c");
+  return `<script type="module">${DEV_ISLAND_LOADER_FN}(${cfg});</script>`;
 }
 
 // ── API routes (src/app/api/**/route.ts) ────────────────────────────────────
@@ -1942,6 +1889,7 @@ function discoverApiRoutes(): ApiRoute[] {
     } catch {}
   }
   walk(apiDir, "");
+  routes.sort((a, b) => specificityCmp(a.routePath, b.routePath));
   return routes;
 }
 
@@ -1988,15 +1936,7 @@ globalThis.__api_${key} = _mod;
 }
 
 function matchApiRoute(path: string, routes: ApiRoute[]): { route: ApiRoute; params: Record<string, string> } | null {
-  for (const route of routes) {
-    if (!route.isDynamic && route.routePath === path) return { route, params: {} };
-  }
-  for (const route of routes) {
-    if (!route.isDynamic) continue;
-    const params = matchDynamic(path, route.routePath);
-    if (params) return { route, params };
-  }
-  return null;
+  return firstMatch(path, routes, (r) => r.routePath);
 }
 
 // ── Server actions ("use server" functions) ─────────────────────────────────
@@ -2059,8 +1999,8 @@ async function loadActionHandler(action: ServerAction): Promise<Function | null>
     naming: `[name].[hash].js`,
   });
 
-  if (!result.success) return null;
-  const js = readFileSync(CACHE_DIR + `/actions/${key}.js`, "utf-8");
+  if (!result.success || !result.outputs[0]?.path) return null;
+  const js = readFileSync(result.outputs[0].path, "utf-8");
   new Function(js)();
   const handler = (globalThis as any)[`__${key}`];
   actionHandlerCache.set(action.name, { handler, mtime });
@@ -2074,7 +2014,7 @@ import { clientRuntime } from "./client";
 /** Injects the client-side navigation script (SPA-like link interception).
  *  Fresh HTML is fetched on every navigation — no polling needed. */
 function getClientScript(): string {
-  return clientRuntime({ navigation: true, liveReload: false });
+  return String(clientRuntime({ navigation: true, liveReload: false }));
 }
 
 // ── Environment variables ─────────────────────────────────────────────────���─
@@ -2220,9 +2160,33 @@ function fnv1a(data: Buffer | string): string {
 }
 
 function serveStatic(path: string, acceptGzip: boolean, ifNoneMatch: string): Response | null {
-  const filePath = PUBLIC_DIR + path;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (decoded.includes("\0")) return null;
+  let rootReal: string;
+  try {
+    rootReal = realpathSync(PUBLIC_DIR);
+  } catch {
+    return null;
+  }
+  const candidate = resolve(rootReal, "." + decoded);
+  if (candidate !== rootReal && !candidate.startsWith(rootReal + "/")) {
+    return null;
+  }
+  let filePath: string;
   let stat: ReturnType<typeof statSync>;
-  try { stat = statSync(filePath); if (!stat.isFile()) return null; } catch { return null; }
+  try {
+    filePath = realpathSync(candidate);
+    if (filePath !== rootReal && !filePath.startsWith(rootReal + "/")) return null;
+    stat = statSync(filePath);
+    if (!stat.isFile()) return null;
+  } catch {
+    return null;
+  }
   const ext = path.split(".").pop() || "";
   const isHashed = /\.[a-z0-9]{6,}\.(js|css|mjs)$/.test(path);
   const headers: Record<string, string> = {
@@ -2316,16 +2280,7 @@ function devErrorHtml(path: string, error: Error): string {
   const stack = escHtml(error.stack || "").replace(/\n/g, "<br>");
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>PRISM Error</title>
-<style>
-  body { font-family: system-ui, sans-serif; margin: 0; background: #0a0a0a; color: #fafafa; display: flex; justify-content: center; padding: 4rem 2rem; }
-  .card { max-width: 700px; width: 100%; }
-  .badge { display: inline-block; background: #ef4444; color: white; font-size: 0.75rem; font-weight: 600; padding: 0.2rem 0.5rem; border-radius: 4px; margin-bottom: 1rem; letter-spacing: 0.02em; }
-  h1 { font-size: 1.25rem; font-weight: 600; margin: 0.5rem 0; color: #fafafa; }
-  .path { color: #a1a1aa; font-size: 0.875rem; margin-bottom: 1.5rem; }
-  .message { background: #18181b; border: 1px solid #27272a; border-radius: 8px; padding: 1.25rem; font-family: 'JetBrains Mono', monospace; font-size: 0.875rem; line-height: 1.6; color: #fca5a5; word-break: break-word; }
-  .stack { background: #18181b; border: 1px solid #27272a; border-radius: 8px; padding: 1rem; margin-top: 1rem; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; line-height: 1.8; color: #71717a; overflow-x: auto; }
-  .footer { margin-top: 2rem; font-size: 0.75rem; color: #52525b; }
-</style></head>
+<style>${DEV_ERROR_CSS}</style></head>
 <body><div class="card">
   <div class="badge">PRISM RENDER ERROR</div>
   <h1>${msg}</h1>
@@ -2519,9 +2474,13 @@ export function createServer(opts: PrismOptions = {}) {
       // we strip the body in fastCacheRespond by way of 304 fallback
       // — close enough; clients calling HEAD on a cacheable page
       // mostly want the headers, which match the GET response).
-      if (hotPathEnabled) {
+      if (hotPathEnabled && q < 0 && !middlewareFn) {
         const m = request.method;
-        if (m === "GET" || m === "HEAD") {
+        if (
+          (m === "GET" || m === "HEAD") &&
+          !request.headers.get("cookie") &&
+          !request.headers.get("authorization")
+        ) {
           const fast = fastCache.get(path);
           if (fast) {
             const acceptGzip = (request.headers.get("accept-encoding") ?? "").includes("gzip");
@@ -2607,7 +2566,16 @@ async function handleRequest(
         // fnv1a + gzip cycle) — for production sites with warm caches
         // this is what almost every request hits. Limited to GET / HEAD
         // because mutations need to invalidate / re-render.
-        if (!DEV && (request.method === "GET" || request.method === "HEAD") && !opts.auth && !inspectMode) {
+        if (
+          !DEV &&
+          (request.method === "GET" || request.method === "HEAD") &&
+          !opts.auth &&
+          !inspectMode &&
+          !middlewareFn &&
+          !request.url.includes("?") &&
+          !request.headers.get("cookie") &&
+          !request.headers.get("authorization")
+        ) {
           const fast = fastCache.get(path);
           if (fast) return fastCacheRespond(fast, acceptGzip, ifNoneMatch);
         }
@@ -2678,8 +2646,10 @@ async function handleRequest(
             const mwResult = await middlewareFn(mwReq, { path });
             if (mwResult instanceof Response) return mwResult;
           } catch (e: any) {
-            // Middleware errors are non-fatal — log and continue to page rendering
-            if (DEV) console.warn(`[prism:middleware] error on ${path}: ${e.message?.substring(0, 100)}`);
+            // Fail closed on middleware errors so auth/guard middleware can
+            // never be bypassed by a transient error.
+            console.error(`[prism:middleware] error on ${path}: ${e?.message?.substring(0, 200)}`);
+            return new Response("Internal Server Error", { status: 500 });
           }
         }
 
@@ -2706,6 +2676,21 @@ async function handleRequest(
 
         // Server actions: POST /_bext/action/{name}
         if (request.method === "POST" && path.startsWith("/_bext/action/")) {
+          // Enforce same-origin CSRF check on server actions.
+          const reqOrigin = new URL(request.url).origin;
+          const originHdr = request.headers.get("origin");
+          if (originHdr && originHdr !== reqOrigin) {
+            return Response.json({ error: "Cross-origin action rejected" }, { status: 403 });
+          }
+          const safeBackUrl = (): string => {
+            const ref = request.headers.get("referer");
+            if (!ref) return "/";
+            try {
+              const u = new URL(ref, reqOrigin);
+              if (u.origin === reqOrigin) return `${u.pathname}${u.search}${u.hash}`;
+            } catch {}
+            return "/";
+          };
           const actionName = path.split("/").pop()!;
           const action = _serverActions.find(a => a.name === actionName);
           if (action) {
@@ -2725,18 +2710,15 @@ async function handleRequest(
                 }
                 const result = await fn(input);
                 if (result instanceof Response) return result;
-                // Form POST without our fetch enhancer → 303 back to referer so
-                // the browser renders a page, not raw JSON. Keeps no-JS PE working.
+                // Form POST without our fetch enhancer → 303 back to same-origin referer.
                 if (isFormSubmit) {
-                  const back = request.headers.get("referer") || "/";
-                  return new Response(null, { status: 303, headers: { location: back } });
+                  return new Response(null, { status: 303, headers: { location: safeBackUrl() } });
                 }
                 return Response.json(result ?? { ok: true });
               } catch (e: any) {
                 console.error(`[prism:action] ${actionName}:`, e.message);
                 if (isFormSubmit) {
-                  const back = request.headers.get("referer") || "/";
-                  return new Response(null, { status: 303, headers: { location: back } });
+                  return new Response(null, { status: 303, headers: { location: safeBackUrl() } });
                 }
                 return Response.json({ error: e.message }, { status: 500 });
               }
@@ -2766,12 +2748,14 @@ async function handleRequest(
         if (js) {
           const renderStart = performance.now();
           try {
-            // Build request context for getServerData
-            const reqCtx = {
+            // Build request context for getServerData / route actions
+            const hasBody = request.method !== "GET" && request.method !== "HEAD";
+            const reqCtx: Record<string, unknown> = {
               url: request.url,
               method: request.method,
               headers: Object.fromEntries(request.headers.entries()),
               cookies: parseCookies(request.headers.get("cookie") || ""),
+              ...(hasBody ? { body: await request.text() } : {}),
             };
             let result: PrismRouteResult;
             try {
@@ -2820,17 +2804,18 @@ async function handleRequest(
               const authHtml = opts.auth.navAuthHtml(user);
               html = html.replace(
                 /<div id="nav-auth"[^>]*>[\s\S]*?<\/div>/,
-                `<div id="nav-auth" style="display:flex;align-items:center;gap:0.75rem;flex-shrink:0">${authHtml}</div>`,
+                () => `<div id="nav-auth" style="display:flex;align-items:center;gap:0.75rem;flex-shrink:0">${authHtml}</div>`,
               );
             }
 
             // Full-page hydration injection
             if (clientFile) {
               const preloads = getPreloadHints();
-              if (preloads) html = html.replace("</head>", `${preloads}</head>`);
+              if (preloads) html = html.replace("</head>", () => `${preloads}</head>`);
+              const dataPayload = JSON.stringify(params).replace(/</g, "\\u003c");
               html = html.replace(
                 "</body>",
-                `<script id="__BEXT_DATA__" type="application/json">${JSON.stringify(params).replace(/</g, "\\u003c")}</script>\n<script type="module" src="${clientFile}"></script>\n</body>`,
+                () => `<script id="__BEXT_DATA__" type="application/json">${dataPayload}</script>\n<script type="module" src="${clientFile}"></script>\n</body>`,
               );
             }
 
@@ -2841,13 +2826,13 @@ async function handleRequest(
               const islandScript = getIslandInjection(html);
               if (islandScript) {
                 const preloads = getPreloadHints();
-                if (preloads) html = html.replace("</head>", `${preloads}</head>`);
-                html = html.replace("</body>", `${islandScript}\n</body>`);
+                if (preloads) html = html.replace("</head>", () => `${preloads}</head>`);
+                html = html.replace("</body>", () => `${islandScript}\n</body>`);
               }
             }
 
             // Client navigation (SPA-like link interception — fetches fresh HTML)
-            html = html.replace("</body>", `${getClientScript()}\n</body>`);
+            html = html.replace("</body>", () => `${getClientScript()}\n</body>`);
 
             // Per-route Tailwind injection (mirrors `crates/bext-css` Rust path).
             // No-op unless `[build.css] route_css = true` in bext.config.toml.
@@ -2856,14 +2841,25 @@ async function handleRequest(
             // CSS in the inlined `<style data-bext-css>` block.
             html = await injectRouteCss(ROOT, html);
 
-            // Cache in production — but never for streaming pages or
-            // inspect-mode requests. Inspect requests stash a runtime
-            // script downstream that's specific to the iframe handshake;
-            // caching that as the canonical HTML would leak it into
-            // every visitor's response.
-            if (!DEV && !opts.auth && !matchedPage?.isStreaming && !inspectMode) {
+            // Cache in production — only for anonymous GET requests without
+            // query params, middleware, auth hooks, streaming, or inspect mode.
+            const isAnonymousStaticGet =
+              !DEV &&
+              request.method === "GET" &&
+              !opts.auth &&
+              !middlewareFn &&
+              !matchedPage?.isStreaming &&
+              !inspectMode &&
+              !request.url.includes("?") &&
+              !request.headers.get("cookie") &&
+              !request.headers.get("authorization");
+            if (isAnonymousStaticGet) {
               const route = resolveRoute(routePath);
               if (route) {
+                if (htmlCache.size >= 512) {
+                  const oldest = htmlCache.keys().next().value;
+                  if (oldest !== undefined) htmlCache.delete(oldest);
+                }
                 htmlCache.set(path, { html, mtime: route.deepMtime });
                 fastCacheSet(path, html);
               }
@@ -2874,7 +2870,7 @@ async function handleRequest(
             // recomputed from the post-injection bytes so 304 responses
             // stay correct for inspect-mode round-trips.
             if (inspectMode) {
-              html = html.replace("</body>", `${getInspectScript()}\n</body>`);
+              html = html.replace("</body>", () => `${getInspectScript()}\n</body>`);
             }
 
             // ETag: 304 if unchanged

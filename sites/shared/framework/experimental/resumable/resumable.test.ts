@@ -7,8 +7,8 @@
 
 import { describe, expect, test, beforeAll } from "bun:test";
 import { Window } from "happy-dom";
-import { signal, computed } from "./core";
-import { h } from "./jsx";
+import { signal, computed } from "../../src/signals/core";
+import { h } from "../../src/signals/jsx";
 import {
   __rsig,
   __rcomp,

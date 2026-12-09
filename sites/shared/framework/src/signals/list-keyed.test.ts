@@ -35,7 +35,7 @@ describe("keyed <List> server render", () => {
         }),
       );
     }
-    const html = signalsIsland("App", App);
+    const html = String(signalsIsland("App", App));
     expect(html).toContain("<!--bsI0:a-->");
     expect(html).toContain("<!--/bsI0:a-->");
     expect(html).toContain("<!--bsI0:b-->");
@@ -53,7 +53,7 @@ describe("keyed <List> server render", () => {
         render: (item) => h("span", null, item.text),
       });
     }
-    const html = signalsIsland("App", App);
+    const html = String(signalsIsland("App", App));
     // `-` and `/` get replaced with `_`.
     expect(html).toContain("<!--bsI0:a_b_c-->");
     expect(html).toContain("<!--/bsI0:a_b_c-->");
@@ -68,7 +68,7 @@ describe("keyed <List> server render", () => {
         render: (n) => h("span", null, String(n)),
       });
     }
-    const html = signalsIsland("App", App);
+    const html = String(signalsIsland("App", App));
     expect(html).toContain("<!--bsI0:1-->");
     expect(html).toContain("<!--bsI0:2-->");
     expect(html).toContain("<!--bsI0:3-->");

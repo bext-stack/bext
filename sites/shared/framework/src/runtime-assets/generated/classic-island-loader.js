@@ -1,0 +1,1 @@
+(()=>{"use strict";var n={};function o(e){if(!e||n[e])return;n[e]=1;let t=document.createElement("script");t.src="/islands/"+e+".js",document.head.appendChild(t)}document.querySelectorAll("bext-island[data-component]").forEach((e)=>{o(e.dataset.component)});})();

@@ -1,0 +1,1 @@
+(()=>{"use strict";window.__bextSuspense={swap(e){let n=document.querySelector('bext-suspense[data-id="'+e+'"]'),t=document.querySelector('template[data-suspense-real="'+e+'"]');if(n&&t)n.replaceWith(t.content.cloneNode(!0))}};})();

@@ -17,7 +17,7 @@
 // reconciliation, no double render of the markup.
 
 import { createRenderContext, setRenderContext } from "./jsx";
-import type { Renderable } from "../jsx";
+import { escapeHtml, safe, type Renderable, type SafeHtml } from "../jsx";
 
 export interface SignalsRenderResult {
   /** HTML produced by the component, with `<!--bsN-->` and
@@ -66,7 +66,7 @@ export function wrapSignalsIsland(
   componentName: string,
   result: SignalsRenderResult,
   opts?: { lazy?: "visible" | "idle" | "interaction" },
-): string {
+): SafeHtml {
   // Single-quoted JSON with `'` and `<` escaped so it's safe inside
   // an attribute and inside a `<script>` (no `</script>` ambiguity).
   const safeProps = result.propsJson
@@ -80,10 +80,8 @@ export function wrapSignalsIsland(
     opts?.lazy === "visible" || opts?.lazy === "idle" || opts?.lazy === "interaction"
       ? ` data-lazy="${opts.lazy}"`
       : "";
-  // Sentinel-prefixed (\x01) so a bare `{signalsIsland(...)}` child is passed
-  // through under auto-escaping; the response sink strips it.
-  return (
-    `\x01<bext-island data-component="${componentName}" data-runtime="signals" ` +
-    `data-props='${safeProps}'${lazyAttr}>${result.html}</bext-island>`
+  return safe(
+    `<bext-island data-component="${escapeHtml(componentName)}" data-runtime="signals" ` +
+      `data-props='${safeProps}'${lazyAttr}>${result.html}</bext-island>`,
   );
 }

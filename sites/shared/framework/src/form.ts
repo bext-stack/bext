@@ -24,6 +24,7 @@
 // DOM tree and any island can listen.
 
 import { h, type Renderable } from "./jsx";
+import { FORM_RUNTIME_JS } from "./runtime-assets/generated/manifest";
 
 export interface FormProps {
   /** Action name. Maps to /_bext/action/{name}. Required. */
@@ -57,6 +58,6 @@ export function Form(props: FormProps): Renderable {
 
 /** Inline client-side runtime that intercepts <form data-bext-form>
  *  submissions, posts via fetch with `x-bext-form: 1`, and dispatches
- *  the result as a `bext:result` CustomEvent on the form. ~850 bytes.
- *  Inject once per page (typically alongside SUSPENSE_CLIENT_RUNTIME). */
-export const FORM_CLIENT_RUNTIME = `<script>document.addEventListener("submit",function(e){var f=e.target;if(!(f&&f.tagName==="FORM"&&f.dataset&&f.dataset.bextForm))return;e.preventDefault();var fd=new FormData(f);var sb=f.querySelector('[type="submit"]');if(sb)sb.disabled=true;f.dispatchEvent(new CustomEvent("bext:pending",{bubbles:true}));fetch(f.action,{method:f.method||"POST",body:fd,headers:{"x-bext-form":"1"},credentials:"same-origin"}).then(function(r){return r.json().then(function(j){return{ok:r.ok,status:r.status,result:j}},function(){return{ok:r.ok,status:r.status,result:null}})}).then(function(d){f.dispatchEvent(new CustomEvent("bext:result",{detail:d,bubbles:true}));if(d.ok)f.reset()}).catch(function(err){f.dispatchEvent(new CustomEvent("bext:result",{detail:{ok:false,status:0,error:String(err)},bubbles:true}))}).finally(function(){if(sb)sb.disabled=false})},true);</script>`;
+ *  the result as a `bext:result` CustomEvent on the form. Bundled from
+ *  `./runtime-assets/form.client.ts`. */
+export const FORM_CLIENT_RUNTIME = `<script>${FORM_RUNTIME_JS}</script>`;

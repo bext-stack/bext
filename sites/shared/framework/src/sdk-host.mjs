@@ -63,3 +63,36 @@ export async function sdkHostPost(appId, path, body, base = 'http://127.0.0.1/__
   if (!response.ok) throw new Error(`SDK ${path} failed (HTTP ${response.status})`);
   return response.json();
 }
+
+// For a long-lived host process that imports a site's render-side libraries
+// (which build their own `X-Bext-App-Id` requests): present this process's
+// scoped credential on every loopback `/__bext/sdk/*` call, the way the
+// native bridge does for a render. The caller identity is always `appId`;
+// the credential is reread per call, so key rotation needs no restart.
+export function installSdkHostFetch(appId) {
+  validateApp(appId);
+  sdkHostHeaders(appId); // fail at startup when the credential is missing
+  const inner = globalThis.fetch;
+  if (inner.__bextSdkHostFetch) return;
+  const wrapped = function (input, init) {
+    let url;
+    try {
+      url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    } catch {
+      return inner(input, init);
+    }
+    if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) || !url.pathname.startsWith('/__bext/sdk/')) {
+      return inner(input, init);
+    }
+    const headers = new Headers(typeof input === 'object' && !(input instanceof URL) ? input.headers : undefined);
+    if (init && init.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+    const auth = sdkHostHeaders(appId);
+    headers.set('X-Bext-Caller-Site', auth['X-Bext-Caller-Site']);
+    headers.set('X-Bext-Sdk-Token', auth['X-Bext-Sdk-Token']);
+    // A redirect response cannot choose the recipient of a site credential.
+    return inner(input, { ...init, headers, redirect: 'error' });
+  };
+  wrapped.__bextSdkHostFetch = true;
+  if (typeof inner.preconnect === 'function') wrapped.preconnect = inner.preconnect.bind(inner);
+  globalThis.fetch = wrapped;
+}

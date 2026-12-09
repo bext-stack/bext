@@ -11,9 +11,9 @@ import { DEMO_SHOP_BY_KIND, trainingDemoHref } from "../../../pos-inklura-prism/
 const byModule: Record<string, string[]> = {
   crm: ["crm", "contrats", "pipeline"], projects: ["projets", "btp"], accounting: ["factures", "devis", "comptabilite"], pos: ["pos", "restaurant", "cuisine", "stocks"],
   ecommerce: ["commandes", "approvisionnement", "collect", "stocks"], "resource-booking": ["planning", "reservations"], events: ["evenements", "groupes", "tickets"],
-  hr: ["equipe", "conges", "pointages"], "field-service": ["interventions", "tournees"], helpdesk: ["support"], equipment: ["interventions"], maintenance: ["maintenance", "interventions"],
+  hr: ["equipe", "conges", "pointages"], "field-service": ["interventions", "tournees"], helpdesk: ["support", "aide"], equipment: ["interventions"], maintenance: ["maintenance", "interventions"],
   manufacturing: ["fabrication"], reviews: ["avis"], automation: ["automatisations"],
-  communications: ["campagnes", "mail", "sms"], loyalty: ["fidelite", "tickets", "cadeaux"], engagement: ["engagement", "carte"], cms: ["site"], "site-builder": ["site"], helpdesk: ["aide"],
+  communications: ["campagnes", "mail", "sms"], loyalty: ["fidelite", "tickets", "cadeaux"], engagement: ["engagement", "carte"], cms: ["site"], "site-builder": ["site"],
   magazine: ["editions", "editeur", "liseuse"], "press-center": ["editeur"], contributions: ["editeur"],
 };
 const byIndustry: Record<string, { tools: string[]; training: string[] }> = {
