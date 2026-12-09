@@ -1,21 +1,17 @@
 {
   "schema": 1,
-  "release": "20261031-bext-0.2.12-tsc-0.4.3-r2",
+  "release": "20261209-bext-0.2.13-tsc-0.4.3",
   "versions": {
-    "bext": "0.2.12",
+    "bext": "0.2.13",
     "tsc-rs": "0.4.3",
-    "framework": "0.2.1"
+    "framework": "0.2.2"
   },
   "target": "x86_64-unknown-linux-gnu",
   "glibc_baseline": "2.31",
-  "archive_sha256": "e7c3f43a482fe07cf97842211dd9d3d018e1d307b336470bfb5e58b2406103c4",
+  "archive_sha256": "9b0e9e77cb1fb1c7d6e2062cc7d9e18a1c66ef2cce814f4c3760f1a6fd1ffeb8",
   "sources": {
-    "bext": "303aab3be6030d3ccd109e62c436ec8c21ff720d",
-    "ts-rs": "7c3dff759ca69bd3553767ed01352de8e413c161"
-  },
-  "upstream_sources": {
-    "bext": "d23aa25f5d343dab83e31bb7fdbe5ab487f2d8e8",
-    "ts-rs": "07d253e6446ebcafcf337d6879e1c5ec224d602d"
+    "bext": "52ed2460ad471f8f86a9d83fbf0270b32b9cea6d",
+    "ts-rs": "23410e6b6006936d05165e37e7b5ed9db249cdf8"
   },
   "features": [
     "nginx-compat",
@@ -35,20 +31,5 @@
     "automonique-term-ws",
     "websocket-proxy",
     "bun-mimalloc"
-  ],
-  "build_smoke": {
-    "ok": true,
-    "checks": [
-      "tsc-rs-emit-and-v8-execution",
-      "prism-tsx",
-      "typescript-import",
-      "api-get",
-      "api-post",
-      "static",
-      "404",
-      "tsrs-valid-input",
-      "tsrs-invalid-input",
-      "tsrs-no-emit"
-    ]
-  }
+  ]
 }
